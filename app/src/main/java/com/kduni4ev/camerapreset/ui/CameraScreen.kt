@@ -25,11 +25,14 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -98,10 +101,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -208,11 +210,13 @@ fun CameraScreen(
     var showArchiveSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
+    var isUiHidden by remember { mutableStateOf(false) }
     var presetBeingEdited by remember { mutableStateOf<CameraPreset?>(null) }
 
     // System Back button / gesture handler so Back navigates cleanly instead of exiting immediately
     BackHandler(
-        enabled = showSettingsScreen ||
+        enabled = isUiHidden ||
+            showSettingsScreen ||
             showArchiveSheet ||
             showSaveDialog ||
             presetBeingEdited != null ||
@@ -224,6 +228,7 @@ fun CameraScreen(
             showSaveDialog -> showSaveDialog = false
             showArchiveSheet -> showArchiveSheet = false
             showSettingsScreen -> showSettingsScreen = false
+            isUiHidden -> isUiHidden = false
             uiState.selectedTab != null -> viewModel.selectTab(null)
             uiState.showQuickToolsBar -> viewModel.toggleQuickToolsBar()
         }
@@ -326,33 +331,228 @@ fun CameraScreen(
         }
     }
 
-    // Root container: Camera stays mounted underneath overlays so PreviewView never breaks!
+    val pillBg = Color.Black.copy(alpha = 0.46f)
+
+    // Root container: Static aspect-ratio camera frame underneath; translucent UI overlaid on top & hideable via swipe!
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ProBackground)
     ) {
-        Column(
+        // LAYER 1: Static Camera Viewfinder — size depends ONLY on selected aspect ratio (3:4, 9:16, 1:1), NEVER on UI state!
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .clipToBounds(),
+            contentAlignment = Alignment.Center
         ) {
-            // 1. Clean Top Bar (never overlapped)
+            val (targetW, targetH) = when (uiState.settings.aspectRatio) {
+                AspectRatioOption.RATIO_9_16 -> maxWidth to maxHeight
+                AspectRatioOption.RATIO_3_4 -> {
+                    val ratio = 3f / 4f
+                    val hFromW = maxWidth / ratio
+                    if (hFromW <= maxHeight) {
+                        maxWidth to hFromW
+                    } else {
+                        (maxHeight * ratio) to maxHeight
+                    }
+                }
+                AspectRatioOption.RATIO_1_1 -> {
+                    val side = minOf(maxWidth, maxHeight)
+                    side to side
+                }
+            }
+
+            val animatedW by animateDpAsState(targetValue = targetW, label = "staticVfW")
+            val animatedH by animateDpAsState(targetValue = targetH, label = "staticVfH")
+            val cornerRadius by animateDpAsState(
+                targetValue = if (uiState.settings.aspectRatio == AspectRatioOption.RATIO_9_16) 0.dp else 20.dp,
+                label = "staticVfCorner"
+            )
+
+            Box(
+                modifier = Modifier
+                    .size(width = animatedW, height = animatedH)
+                    .clip(RoundedCornerShape(cornerRadius))
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        PreviewView(ctx).apply {
+                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                            scaleType = PreviewView.ScaleType.FILL_CENTER
+
+                            var downX = 0f
+                            var downY = 0f
+                            var wasScaling = false
+
+                            val scaleDetector = ScaleGestureDetector(
+                                ctx,
+                                object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                                    override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                                        wasScaling = true
+                                        return true
+                                    }
+                                    override fun onScale(detector: ScaleGestureDetector): Boolean {
+                                        viewModel.setZoom(uiState.settings.zoomRatio * detector.scaleFactor)
+                                        return true
+                                    }
+                                }
+                            )
+
+                            setOnTouchListener { v, event ->
+                                scaleDetector.onTouchEvent(event)
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_DOWN -> {
+                                        downX = event.x
+                                        downY = event.y
+                                        wasScaling = false
+                                    }
+                                    MotionEvent.ACTION_UP -> {
+                                        if (!wasScaling && !scaleDetector.isInProgress) {
+                                            val dx = event.x - downX
+                                            val dy = event.y - downY
+                                            if (abs(dy) > 95f && abs(dy) > abs(dx) * 1.3f) {
+                                                // Swipe down = hide UI, Swipe up = show UI
+                                                if (dy > 0f && !isUiHidden) {
+                                                    triggerHaptic()
+                                                    isUiHidden = true
+                                                } else if (dy < 0f && isUiHidden) {
+                                                    triggerHaptic()
+                                                    isUiHidden = false
+                                                }
+                                            } else if (abs(dx) < 35f && abs(dy) < 35f) {
+                                                focusTapOffset = Offset(event.x, event.y)
+                                                if (uiState.settings.isManualFocus) {
+                                                    viewModel.setAutoFocus()
+                                                }
+                                                cameraController.focusOnPoint(this, event.x, event.y)
+                                                v.performClick()
+                                            }
+                                        }
+                                    }
+                                }
+                                true
+                            }
+                        }.also { previewViewRef = it }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Grid & Electronic Horizon Level
+                if (uiState.settings.gridEnabled || uiState.settings.levelEnabled) {
+                    CompositionOverlay(
+                        showGrid = uiState.settings.gridEnabled,
+                        showLevel = uiState.settings.levelEnabled,
+                        tiltDegrees = tiltDegrees,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // Live Luminance Histogram (top-right inside viewfinder, hides with UI)
+                if (!isUiHidden && uiState.settings.histogramEnabled && uiState.telemetry.histogramBins.isNotEmpty()) {
+                    LiveHistogramOverlay(
+                        bins = uiState.telemetry.histogramBins,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(
+                                top = if (uiState.settings.aspectRatio == AspectRatioOption.RATIO_9_16) 52.dp else 12.dp,
+                                end = 12.dp
+                            )
+                            .size(width = 88.dp, height = 38.dp)
+                    )
+                }
+
+                // Tap-to-focus yellow circle reticle
+                focusTapOffset?.let { pos ->
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset((pos.x - 36).roundToInt(), (pos.y - 36).roundToInt()) }
+                            .size(72.dp)
+                            .border(1.5.dp, ProAmber, CircleShape)
+                    )
+                }
+
+                // Shutter flash feedback
+                if (flashAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(flashAlpha)
+                            .background(Color.White)
+                    )
+                }
+
+                // Countdown overlay
+                if (uiState.countdownSeconds > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.35f))
+                            .clickable { viewModel.cancelCountdown() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("${uiState.countdownSeconds}", fontSize = 88.sp, fontWeight = FontWeight.Bold, color = ProAmber)
+                            Text("Нажмите для отмены", fontSize = 13.sp, color = ProOnSurface)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Subtle status toast pill (top center, below top bar)
+        AnimatedVisibility(
+            visible = uiState.statusMessage != null && !isUiHidden,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 52.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .padding(horizontal = 14.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = uiState.statusMessage.orEmpty(),
+                    color = ProOnSurface,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        // LAYER 2A: Overlaid Top Bar (slides up & hides cleanly on swipe down)
+        AnimatedVisibility(
+            visible = !isUiHidden,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.62f), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .height(48.dp)
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Active preset badge (subtle, airy)
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
+                        .background(pillBg)
                         .clickable { showArchiveSheet = true }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -368,14 +568,13 @@ fun CameraScreen(
                             if (uiState.isModifiedFromPreset) append("*")
                         },
                         color = ProOnSurface,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Minimal Samsung Pro top-right icons
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -433,429 +632,318 @@ fun CameraScreen(
                     }
                 }
             }
+        }
 
-            // 2. Main Camera Area: 9:16 expands full-screen BEHIND translucent controls; 3:4 & 1:1 frame cleanly above the black deck!
-            val isFull916 = uiState.settings.aspectRatio == AspectRatioOption.RATIO_9_16
-            val density = LocalDensity.current
-            var bottomDeckHeightPx by remember { mutableIntStateOf(0) }
-            val bottomDeckHeightDp = with(density) {
-                if (bottomDeckHeightPx > 0) bottomDeckHeightPx.toDp() else 225.dp
-            }
-            val pillBg = if (isFull916) Color.Black.copy(alpha = 0.42f) else Color(0xFF222226)
-
-            BoxWithConstraints(
+        // LAYER 2B: Overlaid Bottom Controls Deck (slides down & hides on swipe down!)
+        AnimatedVisibility(
+            visible = !isUiHidden,
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            var deckDragSum by remember { mutableFloatStateOf(0f) }
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .clipToBounds()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { deckDragSum = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                deckDragSum += dragAmount
+                                if (deckDragSum > 80f) {
+                                    deckDragSum = 0f
+                                    triggerHaptic()
+                                    isUiHidden = true
+                                }
+                            }
+                        )
+                    }
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.50f), Color.Black.copy(alpha = 0.72f))
+                        )
+                    )
+                    .navigationBarsPadding()
+                    .padding(top = 6.dp, bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val aboveDeckH = (maxHeight - bottomDeckHeightDp).coerceAtLeast(200.dp)
-                val (targetW, targetH, targetBottomPad) = when (uiState.settings.aspectRatio) {
-                    AspectRatioOption.RATIO_9_16 -> Triple(maxWidth, maxHeight, 0.dp)
-                    AspectRatioOption.RATIO_3_4 -> {
-                        val ratio = 3f / 4f
-                        val hFromW = maxWidth / ratio
-                        if (hFromW <= aboveDeckH) {
-                            Triple(maxWidth, hFromW, bottomDeckHeightDp)
-                        } else {
-                            Triple(aboveDeckH * ratio, aboveDeckH, bottomDeckHeightDp)
-                        }
-                    }
-                    AspectRatioOption.RATIO_1_1 -> {
-                        val side = minOf(maxWidth, aboveDeckH)
-                        Triple(side, side, bottomDeckHeightDp)
-                    }
-                }
-
-                val animatedW by animateDpAsState(targetValue = targetW, label = "vfW")
-                val animatedH by animateDpAsState(targetValue = targetH, label = "vfH")
-                val animatedBottomPad by animateDpAsState(targetValue = targetBottomPad, label = "vfPad")
-                val cornerRadius by animateDpAsState(targetValue = if (isFull916) 0.dp else 20.dp, label = "vfCorner")
-
-                // Layer 1: Single persistent PreviewView (never recreated on ratio change!)
+                // Subtle swipe-down handle pill
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = animatedBottomPad),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = animatedW, height = animatedH)
-                            .clip(RoundedCornerShape(cornerRadius))
-                    ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PreviewView(ctx).apply {
-                                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                    scaleType = PreviewView.ScaleType.FILL_CENTER
-
-                                    val scaleDetector = ScaleGestureDetector(
-                                        ctx,
-                                        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                                            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                                                viewModel.setZoom(uiState.settings.zoomRatio * detector.scaleFactor)
-                                                return true
-                                            }
-                                        }
-                                    )
-
-                                    setOnTouchListener { v, event ->
-                                        scaleDetector.onTouchEvent(event)
-                                        if (!scaleDetector.isInProgress && event.action == MotionEvent.ACTION_UP) {
-                                            focusTapOffset = Offset(event.x, event.y)
-                                            if (uiState.settings.isManualFocus) {
-                                                viewModel.setAutoFocus()
-                                            }
-                                            cameraController.focusOnPoint(this, event.x, event.y)
-                                            v.performClick()
-                                        }
-                                        true
-                                    }
-                                }.also { previewViewRef = it }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-
-                        // Grid & Electronic Horizon Level
-                        if (uiState.settings.gridEnabled || uiState.settings.levelEnabled) {
-                            CompositionOverlay(
-                                showGrid = uiState.settings.gridEnabled,
-                                showLevel = uiState.settings.levelEnabled,
-                                tiltDegrees = tiltDegrees,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        .padding(bottom = 8.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.35f))
+                        .clickable {
+                            triggerHaptic()
+                            isUiHidden = true
                         }
+                )
 
-                        // Live Luminance Histogram (top-right inside viewfinder)
-                        if (uiState.settings.histogramEnabled && uiState.telemetry.histogramBins.isNotEmpty()) {
-                            LiveHistogramOverlay(
-                                bins = uiState.telemetry.histogramBins,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 12.dp, end = 12.dp)
-                                    .size(width = 88.dp, height = 38.dp)
-                            )
-                        }
-
-                        // Tap-to-focus yellow circle reticle
-                        focusTapOffset?.let { pos ->
-                            Box(
-                                modifier = Modifier
-                                    .offset { IntOffset((pos.x - 36).roundToInt(), (pos.y - 36).roundToInt()) }
-                                    .size(72.dp)
-                                    .border(1.5.dp, ProAmber, CircleShape)
-                            )
-                        }
-
-                        // Subtle status toast pill
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = uiState.statusMessage != null,
-                            enter = fadeIn(),
-                            exit = fadeOut(),
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.Black.copy(alpha = 0.68f))
-                                    .padding(horizontal = 14.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = uiState.statusMessage.orEmpty(),
-                                    color = ProOnSurface,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-
-                        // Shutter flash feedback
-                        if (flashAlpha > 0.01f) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .alpha(flashAlpha)
-                                    .background(Color.White)
-                            )
-                        }
-
-                        // Countdown overlay
-                        if (uiState.countdownSeconds > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.35f))
-                                    .clickable { viewModel.cancelCountdown() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("${uiState.countdownSeconds}", fontSize = 88.sp, fontWeight = FontWeight.Bold, color = ProAmber)
-                                    Text("Нажмите для отмены", fontSize = 13.sp, color = ProOnSurface)
-                                }
-                            }
-                        }
+                // Airy Preset Strip: Floppy Save icon + light preset chips + Archive icon
+                AiryPresetStrip(
+                    presets = presets,
+                    activePresetId = uiState.activePresetId,
+                    pillBg = pillBg,
+                    onSaveClick = {
+                        triggerHaptic()
+                        showSaveDialog = true
+                    },
+                    onSelectPreset = {
+                        triggerHaptic()
+                        viewModel.applyPreset(it)
+                    },
+                    onOpenArchiveClick = {
+                        triggerHaptic()
+                        showArchiveSheet = true
                     }
-                }
+                )
 
-                // Layer 2: Airy Bottom Deck — translucent overlay over 9:16 preview, solid black under 3:4 & 1:1
-                val deckBgModifier = if (isFull916) {
-                    Modifier.background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f), Color.Black.copy(alpha = 0.65f))
-                        )
+                Spacer(Modifier.height(8.dp))
+
+                // Quick Tools Capsule OR Pro Capsule + Lens Row
+                if (uiState.showQuickToolsBar) {
+                    QuickToolsCapsule(
+                        settings = uiState.settings,
+                        pillBg = pillBg,
+                        onOpenSettings = { showSettingsScreen = true },
+                        onCycleTimer = { viewModel.cycleTimer() },
+                        onCycleRatio = { viewModel.cycleAspectRatio() },
+                        onCycleMetering = { viewModel.cycleMeteringMode() },
+                        onOpenTone = {
+                            viewModel.toggleQuickToolsBar()
+                            viewModel.selectTab(ProControlTab.TONE)
+                        },
+                        onToggleGrid = { viewModel.toggleGrid() },
+                        onClose = { viewModel.toggleQuickToolsBar() }
                     )
                 } else {
-                    Modifier.background(ProBackground)
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .onSizeChanged { bottomDeckHeightPx = it.height }
-                        .then(deckBgModifier)
-                        .padding(top = 10.dp, bottom = 12.dp)
-                ) {
-                    // Airy Preset Strip: small Floppy Save icon + light preset chips + Archive icon
-                    AiryPresetStrip(
-                        presets = presets,
-                        activePresetId = uiState.activePresetId,
-                        pillBg = pillBg,
-                        onSaveClick = {
+                    ProControlsPanel(
+                        settings = uiState.settings,
+                        capabilities = uiState.capabilities,
+                        telemetry = uiState.telemetry,
+                        selectedTab = uiState.selectedTab,
+                        isTranslucent = true,
+                        onSelectTab = {
                             triggerHaptic()
-                            showSaveDialog = true
+                            viewModel.selectTab(it)
                         },
-                        onSelectPreset = {
-                            triggerHaptic()
-                            viewModel.applyPreset(it)
-                        },
-                        onOpenArchiveClick = {
-                            triggerHaptic()
-                            showArchiveSheet = true
-                        }
+                        onSetAutoExposure = { viewModel.setAutoExposure() },
+                        onSetIso = { viewModel.setManualIso(it) },
+                        onSetShutter = { viewModel.setManualShutter(it) },
+                        onSetEv = { viewModel.setExposureCompensation(it) },
+                        onSetAutoFocus = { viewModel.setAutoFocus() },
+                        onSetManualFocus = { viewModel.setManualFocus(it) },
+                        onSetWbMode = { viewModel.setWhiteBalanceMode(it) },
+                        onSetWbKelvin = { viewModel.setWhiteBalanceKelvin(it) },
+                        onSetColorTone = { viewModel.setColorTone(it) },
+                        onHapticTick = { triggerHaptic() }
                     )
 
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
 
-                    // Quick Tools Capsule OR Pro Capsule + Lens Row
-                    if (uiState.showQuickToolsBar) {
-                        QuickToolsCapsule(
-                            settings = uiState.settings,
-                            pillBg = pillBg,
-                            onOpenSettings = { showSettingsScreen = true },
-                            onCycleTimer = { viewModel.cycleTimer() },
-                            onCycleRatio = { viewModel.cycleAspectRatio() },
-                            onCycleMetering = { viewModel.cycleMeteringMode() },
-                            onOpenTone = {
-                                viewModel.toggleQuickToolsBar()
-                                viewModel.selectTab(ProControlTab.TONE)
-                            },
-                            onToggleGrid = { viewModel.toggleGrid() },
-                            onClose = { viewModel.toggleQuickToolsBar() }
-                        )
-                    } else {
-                        ProControlsPanel(
-                            settings = uiState.settings,
-                            capabilities = uiState.capabilities,
-                            telemetry = uiState.telemetry,
-                            selectedTab = uiState.selectedTab,
-                            isTranslucent = isFull916,
-                            onSelectTab = {
-                                triggerHaptic()
-                                viewModel.selectTab(it)
-                            },
-                            onSetAutoExposure = { viewModel.setAutoExposure() },
-                            onSetIso = { viewModel.setManualIso(it) },
-                            onSetShutter = { viewModel.setManualShutter(it) },
-                            onSetEv = { viewModel.setExposureCompensation(it) },
-                            onSetAutoFocus = { viewModel.setAutoFocus() },
-                            onSetManualFocus = { viewModel.setManualFocus(it) },
-                            onSetWbMode = { viewModel.setWhiteBalanceMode(it) },
-                            onSetWbKelvin = { viewModel.setWhiteBalanceKelvin(it) },
-                            onSetColorTone = { viewModel.setColorTone(it) },
-                            onHapticTick = { triggerHaptic() }
-                        )
-
-                        Spacer(Modifier.height(10.dp))
-
-                        // Lens Row: [ AF • ]   [ UW | W | T | ST ]   [ :::: ]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(pillBg)
-                                    .clickable {
-                                        triggerHaptic()
-                                        viewModel.selectTab(ProControlTab.FOCUS)
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (uiState.settings.isManualFocus) "MF" else "AF",
-                                    color = if (uiState.settings.isManualFocus) ProAmber else ProOnSurface,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(ProAmber)
-                                )
-                            }
-
-                            val lenses = remember(uiState.capabilities.minZoomRatio, uiState.capabilities.maxZoomRatio) {
-                                buildList {
-                                    val minZ = uiState.capabilities.minZoomRatio
-                                    val maxZ = uiState.capabilities.maxZoomRatio
-                                    if (minZ < 0.92f) add(LensOption("UW", minZ))
-                                    add(LensOption("W", 1.0f))
-                                    if (maxZ >= 2.8f) add(LensOption("T", 3.0f))
-                                    if (maxZ >= 5.0f) add(LensOption("ST", if (maxZ >= 10f) 10.0f else 5.0f))
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(pillBg)
-                                    .padding(horizontal = 4.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                val activeLens = lenses.minByOrNull { abs(it.zoom - uiState.settings.zoomRatio) }
-                                lenses.forEach { lens ->
-                                    val isSelected = activeLens?.label == lens.label
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isSelected) ProAmber else Color.Transparent)
-                                            .clickable {
-                                                triggerHaptic()
-                                                viewModel.setZoom(lens.zoom)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = lens.label,
-                                            color = if (isSelected) Color.Black else ProOnSurface,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(pillBg)
-                                    .clickable {
-                                        triggerHaptic()
-                                        viewModel.toggleQuickToolsBar()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Apps,
-                                    contentDescription = "Инструменты",
-                                    tint = ProOnSurface,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    // Shutter Row
+                    // Lens Row: [ AF • ]   [ UW | W | T | ST ]   [ :::: ]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 34.dp),
+                            .padding(horizontal = 20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(18.dp))
                                 .background(pillBg)
-                                .clickable { openInGallery(context, uiState.lastCapturedUri) },
-                            contentAlignment = Alignment.Center
+                                .clickable {
+                                    triggerHaptic()
+                                    viewModel.selectTab(ProControlTab.FOCUS)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val bmp = lastThumbBitmap
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Галерея",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(Icons.Default.PhotoLibrary, contentDescription = "Галерея", tint = ProOnSurface, modifier = Modifier.size(21.dp))
+                            Text(
+                                text = if (uiState.settings.isManualFocus) "MF" else "AF",
+                                color = if (uiState.settings.isManualFocus) ProAmber else ProOnSurface,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(ProAmber)
+                            )
+                        }
+
+                        val lenses = remember(uiState.capabilities.minZoomRatio, uiState.capabilities.maxZoomRatio) {
+                            buildList {
+                                val minZ = uiState.capabilities.minZoomRatio
+                                val maxZ = uiState.capabilities.maxZoomRatio
+                                if (minZ < 0.92f) add(LensOption("UW", minZ))
+                                add(LensOption("W", 1.0f))
+                                if (maxZ >= 2.8f) add(LensOption("T", 3.0f))
+                                if (maxZ >= 5.0f) add(LensOption("ST", if (maxZ >= 10f) 10.0f else 5.0f))
                             }
                         }
 
-                        // Expert RAW Shutter Button
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(72.dp)
-                                .clip(CircleShape)
-                                .border(3.5.dp, Color.White, CircleShape)
-                                .padding(6.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (uiState.isCapturing) {
-                                        Brush.radialGradient(listOf(ProAmber, ProAmber.copy(alpha = 0.7f)))
-                                    } else if (isFull916) {
-                                        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.92f), Color.White.copy(alpha = 0.82f)))
-                                    } else {
-                                        Brush.verticalGradient(listOf(Color(0xFF26262C), Color(0xFF0A0A0D)))
-                                    }
-                                )
-                                .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                                .clickable(enabled = !uiState.isCapturing) {
-                                    triggerHaptic()
-                                    viewModel.triggerCapture {
-                                        shutterFlashVisible = true
-                                        cameraController.takePhoto(
-                                            presetName = uiState.activePresetName,
-                                            onSaved = { uri -> viewModel.onPhotoSaved(uri) },
-                                            onError = { err -> viewModel.onPhotoError(err) }
-                                        )
-                                    }
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(pillBg)
+                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            val activeLens = lenses.minByOrNull { abs(it.zoom - uiState.settings.zoomRatio) }
+                            lenses.forEach { lens ->
+                                val isSelected = activeLens?.label == lens.label
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) ProAmber else Color.Transparent)
+                                        .clickable {
+                                            triggerHaptic()
+                                            viewModel.setZoom(lens.zoom)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = lens.label,
+                                        color = if (isSelected) Color.Black else ProOnSurface,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
-                        )
+                            }
+                        }
 
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
                                 .background(pillBg)
                                 .clickable {
                                     triggerHaptic()
-                                    viewModel.toggleLensFacing()
+                                    viewModel.toggleQuickToolsBar()
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Cameraswitch, contentDescription = "Переключить камеру", tint = ProOnSurface, modifier = Modifier.size(22.dp))
+                            Icon(
+                                imageVector = Icons.Default.Apps,
+                                contentDescription = "Инструменты",
+                                tint = ProOnSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Shutter Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 34.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .clickable { openInGallery(context, uiState.lastCapturedUri) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = lastThumbBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Галерея",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Галерея", tint = ProOnSurface, modifier = Modifier.size(21.dp))
+                        }
+                    }
+
+                    // Shutter Button
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .border(3.5.dp, Color.White, CircleShape)
+                            .padding(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (uiState.isCapturing) {
+                                    Brush.radialGradient(listOf(ProAmber, ProAmber.copy(alpha = 0.7f)))
+                                } else {
+                                    Brush.verticalGradient(listOf(Color(0xCC26262C), Color(0xCC0A0A0D)))
+                                }
+                            )
+                            .border(0.75.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                            .clickable(enabled = !uiState.isCapturing) {
+                                triggerHaptic()
+                                viewModel.triggerCapture {
+                                    shutterFlashVisible = true
+                                    cameraController.takePhoto(
+                                        presetName = uiState.activePresetName,
+                                        onSaved = { uri -> viewModel.onPhotoSaved(uri) },
+                                        onError = { err -> viewModel.onPhotoError(err) }
+                                    )
+                                }
+                            }
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .clickable {
+                                triggerHaptic()
+                                viewModel.toggleLensFacing()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Cameraswitch, contentDescription = "Переключить камеру", tint = ProOnSurface, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+        }
+
+        // Minimal restore handle when UI is hidden (tap or swipe up anywhere to bring UI back)
+        AnimatedVisibility(
+            visible = isUiHidden,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable {
+                        triggerHaptic()
+                        isUiHidden = false
+                    }
+                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.65f))
+                )
             }
         }
 
