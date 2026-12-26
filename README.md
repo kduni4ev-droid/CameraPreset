@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/icon.png" alt="CameraPreset Icon" width="128" />
+</p>
+
 # CameraPreset
 
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?logo=android&logoColor=white)](https://github.com/kduni4ev-droid/CameraPreset/releases)
@@ -13,7 +17,7 @@
 
 Готовый подписанный релизный APK доступен в разделе **[Releases](https://github.com/kduni4ev-droid/CameraPreset/releases/latest)**:
 
-1. Скачайте файл `CameraPreset-v1.0.0.apk` на телефон.
+1. Скачайте файл `CameraPreset.apk` на телефон.
 2. Откройте файл и разрешите установку из неизвестных источников.
 3. Предоставьте доступ к камере при первом запуске.
 
