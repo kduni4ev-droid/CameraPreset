@@ -917,7 +917,7 @@ fun CameraScreen(
             }
         }
 
-        // Minimal restore handle when UI is hidden (tap or swipe up anywhere to bring UI back)
+        // Minimal shutter + restore handle when UI is hidden (swipe up or tap handle to bring UI back)
         AnimatedVisibility(
             visible = isUiHidden,
             enter = fadeIn(),
@@ -925,25 +925,58 @@ fun CameraScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 12.dp)
+                .padding(bottom = 14.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .clickable {
-                        triggerHaptic()
-                        isUiHidden = false
-                    }
-                    .padding(horizontal = 22.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Clean translucent shutter button stays available for shooting
                 Box(
                     modifier = Modifier
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.65f))
+                        .size(68.dp)
+                        .clip(CircleShape)
+                        .border(3.dp, Color.White.copy(alpha = 0.88f), CircleShape)
+                        .padding(6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (uiState.isCapturing) {
+                                ProAmber.copy(alpha = 0.85f)
+                            } else {
+                                Color.Black.copy(alpha = 0.32f)
+                            }
+                        )
+                        .clickable(enabled = !uiState.isCapturing) {
+                            triggerHaptic()
+                            viewModel.triggerCapture {
+                                shutterFlashVisible = true
+                                cameraController.takePhoto(
+                                    presetName = uiState.activePresetName,
+                                    onSaved = { uri -> viewModel.onPhotoSaved(uri) },
+                                    onError = { err -> viewModel.onPhotoError(err) }
+                                )
+                            }
+                        }
                 )
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable {
+                            triggerHaptic()
+                            isUiHidden = false
+                        }
+                        .padding(horizontal = 22.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.65f))
+                    )
+                }
             }
         }
 
