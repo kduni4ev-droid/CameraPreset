@@ -32,6 +32,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -429,25 +430,38 @@ fun CameraScreen(
                 }
             }
 
-            // 2. Clean Rounded Viewfinder — strictly bounded inside weight(1f), NEVER overlaps top or bottom!
-            Box(
+            // 2. Clean Rounded Viewfinder — true 3:4 vs 9:16 vs 1:1 framing inside BoxWithConstraints!
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .clipToBounds(),
                 contentAlignment = Alignment.Center
             ) {
-                val viewfinderMod = when (uiState.settings.aspectRatio) {
-                    AspectRatioOption.RATIO_1_1 -> Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(22.dp))
-                    else -> Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(22.dp))
+                val (vfWidth, vfHeight) = when (uiState.settings.aspectRatio) {
+                    AspectRatioOption.RATIO_9_16 -> {
+                        maxWidth to maxHeight
+                    }
+                    AspectRatioOption.RATIO_3_4 -> {
+                        val targetRatio = 3f / 4f
+                        val hFromW = maxWidth / targetRatio
+                        if (hFromW <= maxHeight) {
+                            maxWidth to hFromW
+                        } else {
+                            (maxHeight * targetRatio) to maxHeight
+                        }
+                    }
+                    AspectRatioOption.RATIO_1_1 -> {
+                        val side = minOf(maxWidth, maxHeight)
+                        side to side
+                    }
                 }
 
-                Box(modifier = viewfinderMod) {
+                Box(
+                    modifier = Modifier
+                        .size(width = vfWidth, height = vfHeight)
+                        .clip(RoundedCornerShape(22.dp))
+                ) {
                     AndroidView(
                         factory = { ctx ->
                             PreviewView(ctx).apply {
@@ -854,7 +868,7 @@ fun CameraScreen(
             onApplyPreset = { viewModel.applyPreset(it) },
             onOpenSaveDialog = { showSaveDialog = true },
             onToggleFavorite = { viewModel.toggleFavoritePreset(it) },
-            onRenamePreset = { presetBeingEdited = it },
+            onEditPreset = { presetBeingEdited = it },
             onDuplicatePreset = { viewModel.duplicatePreset(it) },
             onDeletePreset = { viewModel.deletePreset(it) }
         )
@@ -872,12 +886,16 @@ fun CameraScreen(
         )
     }
 
-    // Rename Preset Dialog
+    // Full Edit Preset Dialog
     presetBeingEdited?.let { editing ->
         EditPresetDialog(
             preset = editing,
+            currentLiveSettings = uiState.settings,
+            capabilities = uiState.capabilities,
             onDismiss = { presetBeingEdited = null },
-            onSave = { newName, newDesc -> viewModel.renamePreset(editing.id, newName, newDesc) }
+            onSave = { newName, newDesc, newFav, newSettings ->
+                viewModel.updateFullPreset(editing.id, newName, newDesc, newFav, newSettings)
+            }
         )
     }
 

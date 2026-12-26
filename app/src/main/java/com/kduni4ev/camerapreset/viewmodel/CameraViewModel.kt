@@ -363,6 +363,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         showStatus("Пресет обновлён")
     }
 
+    fun updateFullPreset(
+        id: String,
+        name: String,
+        description: String,
+        isFavorite: Boolean,
+        settings: CameraSettings
+    ) {
+        val updated = repository.updatePreset(
+            id = id,
+            name = name,
+            description = description,
+            settings = settings,
+            isFavorite = isFavorite
+        ) ?: return
+        if (_uiState.value.activePresetId == id) {
+            applyPreset(updated)
+        } else {
+            showStatus("Пресет «${updated.name}» обновлён")
+        }
+    }
+
     fun toggleFavoritePreset(id: String) {
         repository.toggleFavorite(id)
     }
