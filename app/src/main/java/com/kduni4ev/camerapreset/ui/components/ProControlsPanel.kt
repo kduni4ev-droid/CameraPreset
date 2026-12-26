@@ -63,6 +63,7 @@ fun ProControlsPanel(
     capabilities: CameraCapabilities,
     telemetry: LiveCameraTelemetry,
     selectedTab: ProControlTab?,
+    isTranslucent: Boolean = false,
     onSelectTab: (ProControlTab) -> Unit,
     onSetAutoExposure: () -> Unit,
     onSetIso: (Int) -> Unit,
@@ -145,7 +146,7 @@ fun ProControlsPanel(
                 .padding(horizontal = 16.dp)
                 .height(42.dp)
                 .clip(RoundedCornerShape(21.dp))
-                .background(Color(0xFF222226))
+                .background(if (isTranslucent) Color.Black.copy(alpha = 0.42f) else Color(0xFF222226))
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
