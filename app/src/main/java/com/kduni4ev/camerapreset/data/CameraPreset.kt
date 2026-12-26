@@ -20,7 +20,11 @@ data class CameraPreset(
         put("isFavorite", isFavorite)
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
-        put("settings", JSONObject().apply {
+        put("settings", settingsToJson(settings))
+    }
+
+    companion object {
+        fun settingsToJson(settings: CameraSettings): JSONObject = JSONObject().apply {
             put("uiStyle", settings.uiStyle.name)
             put("lensFacing", settings.lensFacing.name)
             put("isManualExposure", settings.isManualExposure)
@@ -41,34 +45,34 @@ data class CameraPreset(
             put("levelEnabled", settings.levelEnabled)
             put("histogramEnabled", settings.histogramEnabled)
             put("hapticsEnabled", settings.hapticsEnabled)
-        })
-    }
+        }
 
-    companion object {
+        fun settingsFromJson(s: JSONObject): CameraSettings = CameraSettings(
+            uiStyle = ProUiStyle.fromName(s.optString("uiStyle")),
+            lensFacing = LensFacing.fromName(s.optString("lensFacing")),
+            isManualExposure = s.optBoolean("isManualExposure", false),
+            exposureCompensationStops = s.optDouble("exposureCompensationStops", 0.0).toFloat(),
+            iso = s.optInt("iso", 200),
+            shutterSpeedNs = s.optLong("shutterSpeedNs", 16_666_667L),
+            isManualFocus = s.optBoolean("isManualFocus", false),
+            focusNormalized = s.optDouble("focusNormalized", 0.0).toFloat().coerceIn(0f, 1f),
+            whiteBalanceMode = WhiteBalanceMode.fromName(s.optString("whiteBalanceMode")),
+            whiteBalanceKelvin = s.optInt("whiteBalanceKelvin", 5500).coerceIn(2000, 10000),
+            meteringMode = MeteringMode.fromName(s.optString("meteringMode")),
+            colorTone = ColorTonePreset.fromName(s.optString("colorTone")),
+            zoomRatio = s.optDouble("zoomRatio", 1.0).toFloat().coerceAtLeast(0.5f),
+            flashMode = FlashMode.fromName(s.optString("flashMode")),
+            timerSeconds = s.optInt("timerSeconds", 0).coerceIn(0, 10),
+            aspectRatio = AspectRatioOption.fromName(s.optString("aspectRatio")),
+            gridEnabled = s.optBoolean("gridEnabled", true),
+            levelEnabled = s.optBoolean("levelEnabled", true),
+            histogramEnabled = s.optBoolean("histogramEnabled", true),
+            hapticsEnabled = s.optBoolean("hapticsEnabled", true)
+        )
+
         fun fromJson(obj: JSONObject): CameraPreset {
             val s = obj.optJSONObject("settings") ?: JSONObject()
-            val settings = CameraSettings(
-                uiStyle = ProUiStyle.fromName(s.optString("uiStyle")),
-                lensFacing = LensFacing.fromName(s.optString("lensFacing")),
-                isManualExposure = s.optBoolean("isManualExposure", false),
-                exposureCompensationStops = s.optDouble("exposureCompensationStops", 0.0).toFloat(),
-                iso = s.optInt("iso", 200),
-                shutterSpeedNs = s.optLong("shutterSpeedNs", 16_666_667L),
-                isManualFocus = s.optBoolean("isManualFocus", false),
-                focusNormalized = s.optDouble("focusNormalized", 0.0).toFloat().coerceIn(0f, 1f),
-                whiteBalanceMode = WhiteBalanceMode.fromName(s.optString("whiteBalanceMode")),
-                whiteBalanceKelvin = s.optInt("whiteBalanceKelvin", 5500).coerceIn(2000, 10000),
-                meteringMode = MeteringMode.fromName(s.optString("meteringMode")),
-                colorTone = ColorTonePreset.fromName(s.optString("colorTone")),
-                zoomRatio = s.optDouble("zoomRatio", 1.0).toFloat().coerceAtLeast(0.5f),
-                flashMode = FlashMode.fromName(s.optString("flashMode")),
-                timerSeconds = s.optInt("timerSeconds", 0).coerceIn(0, 10),
-                aspectRatio = AspectRatioOption.fromName(s.optString("aspectRatio")),
-                gridEnabled = s.optBoolean("gridEnabled", true),
-                levelEnabled = s.optBoolean("levelEnabled", true),
-                histogramEnabled = s.optBoolean("histogramEnabled", true),
-                hapticsEnabled = s.optBoolean("hapticsEnabled", true)
-            )
+            val settings = settingsFromJson(s)
             return CameraPreset(
                 id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
                 name = obj.optString("name", "Пресет"),

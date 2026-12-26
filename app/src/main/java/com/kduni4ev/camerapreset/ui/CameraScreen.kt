@@ -867,6 +867,7 @@ fun CameraScreen(
         ) {
             CameraSettingsScreen(
                 settings = uiState.settings,
+                keepLastSettings = uiState.keepLastSettings,
                 presetCount = presets.size,
                 updateStatusText = settingsUpdateStatus,
                 onBack = { showSettingsScreen = false },
@@ -875,6 +876,7 @@ fun CameraScreen(
                 onToggleGrid = { viewModel.toggleGrid() },
                 onToggleLevel = { viewModel.toggleLevel() },
                 onToggleHaptics = { viewModel.toggleHaptics() },
+                onToggleKeepLastSettings = { viewModel.toggleKeepLastSettings() },
                 onOpenArchive = { showArchiveSheet = true },
                 onCheckUpdates = {
                     settingsUpdateStatus = "Проверка обновлений..."

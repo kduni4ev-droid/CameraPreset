@@ -50,6 +50,7 @@ import com.kduni4ev.camerapreset.ui.theme.ProSurfaceVariant
 @Composable
 fun CameraSettingsScreen(
     settings: CameraSettings,
+    keepLastSettings: Boolean,
     presetCount: Int,
     updateStatusText: String?,
     onBack: () -> Unit,
@@ -58,6 +59,7 @@ fun CameraSettingsScreen(
     onToggleGrid: () -> Unit,
     onToggleLevel: () -> Unit,
     onToggleHaptics: () -> Unit,
+    onToggleKeepLastSettings: () -> Unit,
     onOpenArchive: () -> Unit,
     onCheckUpdates: () -> Unit,
     onResetSettings: () -> Unit
@@ -162,8 +164,15 @@ fun CameraSettingsScreen(
                     onCheckedChange = { onToggleHaptics() }
                 )
                 SettingsDivider()
+                SettingsSwitchRow(
+                    title = "Сохранять последние настройки",
+                    subtitle = "Открывать приложение с теми же настройками и пресетом, что были перед закрытием",
+                    checked = keepLastSettings,
+                    onCheckedChange = { onToggleKeepLastSettings() }
+                )
+                SettingsDivider()
                 SettingsClickRow(
-                    title = "Сохраняемые параметры (Архив)",
+                    title = "Архив пресетов",
                     subtitle = "В архиве: $presetCount пресетов",
                     subtitleHighlight = true,
                     onClick = {

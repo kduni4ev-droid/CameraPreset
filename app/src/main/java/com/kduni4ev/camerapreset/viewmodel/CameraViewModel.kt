@@ -1,9 +1,11 @@
 package com.kduni4ev.camerapreset.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import org.json.JSONObject
 import com.kduni4ev.camerapreset.data.AspectRatioOption
 import com.kduni4ev.camerapreset.data.CameraCapabilities
 import com.kduni4ev.camerapreset.data.CameraPreset
@@ -42,6 +44,7 @@ data class CameraUiState(
     val activePresetId: String? = null,
     val activePresetName: String? = null,
     val isModifiedFromPreset: Boolean = false,
+    val keepLastSettings: Boolean = true,
     val selectedTab: ProControlTab? = null,
     val showQuickToolsBar: Boolean = false,
     val lastCapturedUri: Uri? = null,
@@ -53,6 +56,7 @@ data class CameraUiState(
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = PresetRepository(application)
+    private val sessionPrefs = application.getSharedPreferences("camera_preset_session", Context.MODE_PRIVATE)
 
     val presets: StateFlow<List<CameraPreset>> = repository.presets
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -64,17 +68,62 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var messageJob: Job? = null
 
     init {
-        val first = presets.value.firstOrNull()
-        if (first != null) {
+        val keepEnabled = sessionPrefs.getBoolean(KEY_KEEP_LAST_SETTINGS, true)
+        val savedJson = if (keepEnabled) sessionPrefs.getString(KEY_LAST_SETTINGS_JSON, null) else null
+        val restoredSettings = savedJson?.let {
+            runCatching { CameraPreset.settingsFromJson(JSONObject(it)) }.getOrNull()
+        }
+
+        if (keepEnabled && restoredSettings != null) {
+            val savedPresetId = sessionPrefs.getString(KEY_LAST_PRESET_ID, null)
+            val existingPreset = presets.value.firstOrNull { it.id == savedPresetId }
             _uiState.update {
                 it.copy(
-                    settings = first.settings,
-                    activePresetId = first.id,
-                    activePresetName = first.name,
-                    isModifiedFromPreset = false
+                    settings = restoredSettings,
+                    activePresetId = existingPreset?.id,
+                    activePresetName = existingPreset?.name,
+                    isModifiedFromPreset = existingPreset != null && existingPreset.settings != restoredSettings,
+                    keepLastSettings = true
+                )
+            }
+        } else {
+            val first = presets.value.firstOrNull()
+            _uiState.update {
+                it.copy(
+                    settings = first?.settings ?: CameraSettings(),
+                    activePresetId = first?.id,
+                    activePresetName = first?.name,
+                    isModifiedFromPreset = false,
+                    keepLastSettings = keepEnabled
                 )
             }
         }
+    }
+
+    private fun persistSessionIfEnabled() {
+        val state = _uiState.value
+        if (!state.keepLastSettings) return
+        sessionPrefs.edit()
+            .putString(KEY_LAST_SETTINGS_JSON, CameraPreset.settingsToJson(state.settings).toString())
+            .putString(KEY_LAST_PRESET_ID, state.activePresetId)
+            .apply()
+    }
+
+    fun toggleKeepLastSettings() {
+        val next = !_uiState.value.keepLastSettings
+        _uiState.update { it.copy(keepLastSettings = next) }
+        val editor = sessionPrefs.edit().putBoolean(KEY_KEEP_LAST_SETTINGS, next)
+        if (next) {
+            val state = _uiState.value
+            editor
+                .putString(KEY_LAST_SETTINGS_JSON, CameraPreset.settingsToJson(state.settings).toString())
+                .putString(KEY_LAST_PRESET_ID, state.activePresetId)
+        } else {
+            editor
+                .remove(KEY_LAST_SETTINGS_JSON)
+                .remove(KEY_LAST_PRESET_ID)
+        }
+        editor.apply()
     }
 
     fun onCapabilitiesUpdated(capabilities: CameraCapabilities) {
@@ -148,6 +197,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isModifiedFromPreset = false
             )
         }
+        persistSessionIfEnabled()
         showStatus("Пресет «${preset.name}»")
     }
 
@@ -161,6 +211,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isModifiedFromPreset = modified
             )
         }
+        persistSessionIfEnabled()
     }
 
     fun toggleLensFacing() {
@@ -337,6 +388,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isModifiedFromPreset = false
             )
         }
+        persistSessionIfEnabled()
         showStatus("Пресет «${saved.name}» сохранён")
     }
 
@@ -453,5 +505,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             delay(2200L)
             _uiState.update { it.copy(statusMessage = null) }
         }
+    }
+
+    companion object {
+        private const val KEY_KEEP_LAST_SETTINGS = "keep_last_settings"
+        private const val KEY_LAST_SETTINGS_JSON = "last_settings_json"
+        private const val KEY_LAST_PRESET_ID = "last_preset_id"
     }
 }
