@@ -16,9 +16,11 @@ import android.provider.MediaStore
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,9 +49,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CenterFocusWeak
 import androidx.compose.material.icons.filled.Close
@@ -57,16 +57,16 @@ import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TimerOff
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -112,7 +113,6 @@ import com.kduni4ev.camerapreset.data.AspectRatioOption
 import com.kduni4ev.camerapreset.data.CameraPreset
 import com.kduni4ev.camerapreset.data.ColorTonePreset
 import com.kduni4ev.camerapreset.data.FlashMode
-import com.kduni4ev.camerapreset.data.ProUiStyle
 import com.kduni4ev.camerapreset.ui.components.CameraSettingsScreen
 import com.kduni4ev.camerapreset.ui.components.EditPresetDialog
 import com.kduni4ev.camerapreset.ui.components.PresetArchiveSheet
@@ -120,7 +120,6 @@ import com.kduni4ev.camerapreset.ui.components.ProControlsPanel
 import com.kduni4ev.camerapreset.ui.components.SavePresetDialog
 import com.kduni4ev.camerapreset.ui.theme.ProAmber
 import com.kduni4ev.camerapreset.ui.theme.ProBackground
-import com.kduni4ev.camerapreset.ui.theme.ProCapsule
 import com.kduni4ev.camerapreset.ui.theme.ProOnSurface
 import com.kduni4ev.camerapreset.ui.theme.ProOnSurfaceMuted
 import com.kduni4ev.camerapreset.ui.theme.ProSurface
@@ -142,6 +141,18 @@ import kotlin.math.sin
 
 private data class LensOption(val label: String, val zoom: Float)
 
+private fun requiredPermissions(): Array<String> = buildList {
+    add(Manifest.permission.CAMERA)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.READ_MEDIA_IMAGES)
+    } else {
+        add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+}.toTypedArray()
+
 @Composable
 fun CameraScreen(
     viewModel: CameraViewModel = viewModel()
@@ -151,27 +162,34 @@ fun CameraScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
+    val permissionsToRequest = remember { requiredPermissions() }
+
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasCameraPermission = granted
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasCameraPermission = result[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     }
 
+    // Request Camera + Photo/Media permissions immediately on launch
     LaunchedEffect(Unit) {
-        if (!hasCameraPermission) {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
+        val missing = permissionsToRequest.any {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing) {
+            permissionsLauncher.launch(permissionsToRequest)
         }
     }
 
     if (!hasCameraPermission) {
         PermissionRequestView(
-            onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) }
+            onRequestPermission = { permissionsLauncher.launch(permissionsToRequest) }
         )
         return
     }
@@ -182,11 +200,29 @@ fun CameraScreen(
     val cameraController = remember { ProCameraController(context) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
 
-    var showPresetStrip by remember { mutableStateOf(true) }
     var showArchiveSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
     var presetBeingEdited by remember { mutableStateOf<CameraPreset?>(null) }
+
+    // System Back button / gesture handler so Back navigates cleanly instead of exiting immediately
+    BackHandler(
+        enabled = showSettingsScreen ||
+            showArchiveSheet ||
+            showSaveDialog ||
+            presetBeingEdited != null ||
+            uiState.selectedTab != null ||
+            uiState.showQuickToolsBar
+    ) {
+        when {
+            presetBeingEdited != null -> presetBeingEdited = null
+            showSaveDialog -> showSaveDialog = false
+            showArchiveSheet -> showArchiveSheet = false
+            showSettingsScreen -> showSettingsScreen = false
+            uiState.selectedTab != null -> viewModel.selectTab(null)
+            uiState.showQuickToolsBar -> viewModel.toggleQuickToolsBar()
+        }
+    }
 
     // GitHub Auto-Update state
     var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
@@ -242,9 +278,10 @@ fun CameraScreen(
         }
     }
 
+    // Always bind camera to the active PreviewView instance so transitions never leave a black screen
     LaunchedEffect(previewViewRef, uiState.settings.lensFacing) {
         val pv = previewViewRef ?: return@LaunchedEffect
-        if (!cameraController.isBoundTo(uiState.settings.lensFacing)) {
+        if (!cameraController.isBoundTo(uiState.settings.lensFacing, pv)) {
             cameraController.bindCamera(
                 lifecycleOwner = lifecycleOwner,
                 previewView = pv,
@@ -284,400 +321,332 @@ fun CameraScreen(
         }
     }
 
-    // One UI Settings Screen
-    if (showSettingsScreen) {
-        CameraSettingsScreen(
-            settings = uiState.settings,
-            presetCount = presets.size,
-            updateStatusText = settingsUpdateStatus,
-            onBack = { showSettingsScreen = false },
-            onSelectAspectRatio = { viewModel.setAspectRatio(it) },
-            onToggleHistogram = { viewModel.toggleHistogram() },
-            onToggleGrid = { viewModel.toggleGrid() },
-            onToggleLevel = { viewModel.toggleLevel() },
-            onToggleHaptics = { viewModel.toggleHaptics() },
-            onOpenArchive = { showArchiveSheet = true },
-            onCheckUpdates = {
-                settingsUpdateStatus = "Проверка обновлений..."
-                scope.launch {
-                    when (val res = GitHubUpdater.checkForUpdate()) {
-                        is UpdateCheckResult.UpdateAvailable -> {
-                            settingsUpdateStatus = "Доступна v${res.release.versionName}"
-                            availableRelease = res.release
-                            showSettingsScreen = false
-                        }
-                        is UpdateCheckResult.UpToDate -> {
-                            settingsUpdateStatus = "Установлена последняя версия (v${BuildConfig.VERSION_NAME})"
-                        }
-                        is UpdateCheckResult.Error -> {
-                            settingsUpdateStatus = res.message
-                        }
-                    }
-                }
-            },
-            onResetSettings = { viewModel.resetToAuto() }
-        )
-        return
-    }
-
-    val isSamsungProMode = uiState.settings.uiStyle == ProUiStyle.SAMSUNG_PRO
-
-    // Shared Viewfinder composable lambda
-    val viewfinderContent: @Composable (Modifier) -> Unit = { boxModifier ->
-        Box(modifier = boxModifier) {
-            AndroidView(
-                factory = { ctx ->
-                    PreviewView(ctx).apply {
-                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
-
-                        val scaleDetector = ScaleGestureDetector(
-                            ctx,
-                            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                                override fun onScale(detector: ScaleGestureDetector): Boolean {
-                                    viewModel.setZoom(uiState.settings.zoomRatio * detector.scaleFactor)
-                                    return true
-                                }
-                            }
-                        )
-
-                        setOnTouchListener { v, event ->
-                            scaleDetector.onTouchEvent(event)
-                            if (!scaleDetector.isInProgress && event.action == MotionEvent.ACTION_UP) {
-                                focusTapOffset = Offset(event.x, event.y)
-                                if (uiState.settings.isManualFocus) {
-                                    viewModel.setAutoFocus()
-                                }
-                                cameraController.focusOnPoint(this, event.x, event.y)
-                                v.performClick()
-                            }
-                            true
-                        }
-                    }.also { previewViewRef = it }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // 3x3 Grid & Electronic Horizon Level
-            if (uiState.settings.gridEnabled || uiState.settings.levelEnabled) {
-                CompositionOverlay(
-                    showGrid = uiState.settings.gridEnabled,
-                    showLevel = uiState.settings.levelEnabled,
-                    tiltDegrees = tiltDegrees,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            // Live Luminance Histogram (top-right inside viewfinder, Expert RAW / Pro style)
-            if (uiState.settings.histogramEnabled && uiState.telemetry.histogramBins.isNotEmpty()) {
-                LiveHistogramOverlay(
-                    bins = uiState.telemetry.histogramBins,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 12.dp, end = 12.dp)
-                        .size(width = 96.dp, height = 42.dp)
-                )
-            }
-
-            // Tap-to-focus yellow reticle
-            focusTapOffset?.let { pos ->
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset((pos.x - 36).roundToInt(), (pos.y - 36).roundToInt()) }
-                        .size(72.dp)
-                        .border(1.5.dp, ProAmber, CircleShape)
-                )
-            }
-
-            // Status toast pill
-            androidx.compose.animation.AnimatedVisibility(
-                visible = uiState.statusMessage != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
+    // Root container: Camera stays mounted underneath overlays so PreviewView never breaks!
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ProBackground)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // 1. Clean Top Bar (never overlapped)
+            Row(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp)
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.Black.copy(alpha = 0.72f))
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text(uiState.statusMessage.orEmpty(), color = ProOnSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-
-            // Expert RAW style corner floating buttons inside viewfinder (bottom-left: Presets toggle, bottom-right: Archive)
-            if (!isSamsungProMode) {
-                // Bottom-left: Toggle Preset quick strip (like Expert RAW's sliders button)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 12.dp, bottom = 12.dp)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(if (showPresetStrip) ProAmber.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.50f))
-                        .clickable {
-                            triggerHaptic()
-                            showPresetStrip = !showPresetStrip
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Панель пресетов",
-                        tint = if (showPresetStrip) Color.Black else ProOnSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                // Bottom-right: Open Preset Archive (like Expert RAW's Labs flask button)
+                // Active preset badge (subtle, airy)
                 Row(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 12.dp, bottom = 12.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color.Black.copy(alpha = 0.56f))
-                        .clickable {
-                            triggerHaptic()
-                            showArchiveSheet = true
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { showArchiveSheet = true }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Default.Star,
                         contentDescription = "Архив пресетов",
                         tint = ProAmber,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                     Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = buildString {
-                            append(uiState.activePresetName ?: "Архив")
-                            if (uiState.isModifiedFromPreset) append("*")
-                        },
-                        color = ProOnSurface,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            if (flashAlpha > 0.01f) {
-                Box(modifier = Modifier.fillMaxSize().alpha(flashAlpha).background(Color.White))
-            }
-
-            if (uiState.countdownSeconds > 0) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.35f))
-                        .clickable { viewModel.cancelCountdown() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("${uiState.countdownSeconds}", fontSize = 92.sp, fontWeight = FontWeight.Bold, color = ProAmber)
-                        Text("Нажмите для отмены", fontSize = 13.sp, color = ProOnSurface)
-                    }
-                }
-            }
-        }
-    }
-
-    // Top minimal Samsung icons bar (Flash, Timer, Ratio, Metering ◎, Color Tone ◐, Settings ⚙)
-    val topBarContent: @Composable () -> Unit = {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Subtle version / active preset indicator on left in ПРО mode
-            if (isSamsungProMode) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.Black.copy(alpha = 0.50f))
-                        .clickable { showArchiveSheet = true }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.Star, contentDescription = null, tint = ProAmber, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
                     Text(
                         text = buildString {
                             append(uiState.activePresetName ?: "Пресеты")
                             if (uiState.isModifiedFromPreset) append("*")
                         },
                         color = ProOnSurface,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            } else {
-                Spacer(Modifier.width(4.dp))
-            }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                if (uiState.capabilities.hasFlash) {
-                    IconButton(onClick = { viewModel.cycleFlashMode() }, modifier = Modifier.size(34.dp)) {
-                        val icon = when (uiState.settings.flashMode) {
-                            FlashMode.OFF -> Icons.Default.FlashOff
-                            FlashMode.AUTO -> Icons.Default.FlashAuto
-                            FlashMode.ON -> Icons.Default.FlashOn
-                            FlashMode.TORCH -> Icons.Default.Highlight
+                // Minimal Samsung Pro top-right icons
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (uiState.capabilities.hasFlash) {
+                        IconButton(onClick = { viewModel.cycleFlashMode() }, modifier = Modifier.size(34.dp)) {
+                            val icon = when (uiState.settings.flashMode) {
+                                FlashMode.OFF -> Icons.Default.FlashOff
+                                FlashMode.AUTO -> Icons.Default.FlashAuto
+                                FlashMode.ON -> Icons.Default.FlashOn
+                                FlashMode.TORCH -> Icons.Default.Highlight
+                            }
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = "Вспышка",
+                                tint = if (uiState.settings.flashMode == FlashMode.OFF) ProOnSurface else ProAmber,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
+                    }
+
+                    IconButton(onClick = { viewModel.cycleTimer() }, modifier = Modifier.size(34.dp)) {
+                        if (uiState.settings.timerSeconds == 0) {
+                            Icon(Icons.Default.TimerOff, contentDescription = "Таймер", tint = ProOnSurface, modifier = Modifier.size(19.dp))
+                        } else {
+                            Text("${uiState.settings.timerSeconds}с", color = ProAmber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { viewModel.cycleAspectRatio() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text(uiState.settings.aspectRatio.label, color = ProOnSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    IconButton(onClick = { viewModel.cycleMeteringMode() }, modifier = Modifier.size(34.dp)) {
                         Icon(
-                            imageVector = icon,
-                            contentDescription = "Вспышка",
-                            tint = if (uiState.settings.flashMode == FlashMode.OFF) ProOnSurface else ProAmber,
-                            modifier = Modifier.size(20.dp)
+                            imageVector = Icons.Default.CenterFocusWeak,
+                            contentDescription = "Замер экспозиции",
+                            tint = ProOnSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    IconButton(onClick = { viewModel.selectTab(ProControlTab.TONE) }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.ColorLens,
+                            contentDescription = "Цветовой тон",
+                            tint = if (uiState.settings.colorTone != ColorTonePreset.ORIGINAL || uiState.selectedTab == ProControlTab.TONE) ProAmber else ProOnSurface,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
-                IconButton(onClick = { viewModel.cycleTimer() }, modifier = Modifier.size(34.dp)) {
-                    if (uiState.settings.timerSeconds == 0) {
-                        Icon(Icons.Default.TimerOff, contentDescription = "Таймер", tint = ProOnSurface, modifier = Modifier.size(20.dp))
-                    } else {
-                        Text("${uiState.settings.timerSeconds}с", color = ProAmber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+
+            // 2. Clean Rounded Viewfinder — strictly bounded inside weight(1f), NEVER overlaps top or bottom!
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clipToBounds(),
+                contentAlignment = Alignment.Center
+            ) {
+                val viewfinderMod = when (uiState.settings.aspectRatio) {
+                    AspectRatioOption.RATIO_1_1 -> Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(22.dp))
+                    else -> Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(22.dp))
+                }
+
+                Box(modifier = viewfinderMod) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PreviewView(ctx).apply {
+                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
+
+                                val scaleDetector = ScaleGestureDetector(
+                                    ctx,
+                                    object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                                        override fun onScale(detector: ScaleGestureDetector): Boolean {
+                                            viewModel.setZoom(uiState.settings.zoomRatio * detector.scaleFactor)
+                                            return true
+                                        }
+                                    }
+                                )
+
+                                setOnTouchListener { v, event ->
+                                    scaleDetector.onTouchEvent(event)
+                                    if (!scaleDetector.isInProgress && event.action == MotionEvent.ACTION_UP) {
+                                        focusTapOffset = Offset(event.x, event.y)
+                                        if (uiState.settings.isManualFocus) {
+                                            viewModel.setAutoFocus()
+                                        }
+                                        cameraController.focusOnPoint(this, event.x, event.y)
+                                        v.performClick()
+                                    }
+                                    true
+                                }
+                            }.also { previewViewRef = it }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Grid & Electronic Horizon Level
+                    if (uiState.settings.gridEnabled || uiState.settings.levelEnabled) {
+                        CompositionOverlay(
+                            showGrid = uiState.settings.gridEnabled,
+                            showLevel = uiState.settings.levelEnabled,
+                            tiltDegrees = tiltDegrees,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    // Live Luminance Histogram (top-right inside viewfinder)
+                    if (uiState.settings.histogramEnabled && uiState.telemetry.histogramBins.isNotEmpty()) {
+                        LiveHistogramOverlay(
+                            bins = uiState.telemetry.histogramBins,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 12.dp, end = 12.dp)
+                                .size(width = 88.dp, height = 38.dp)
+                        )
+                    }
+
+                    // Tap-to-focus yellow circle reticle
+                    focusTapOffset?.let { pos ->
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset((pos.x - 36).roundToInt(), (pos.y - 36).roundToInt()) }
+                                .size(72.dp)
+                                .border(1.5.dp, ProAmber, CircleShape)
+                        )
+                    }
+
+                    // Subtle status toast pill
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = uiState.statusMessage != null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.Black.copy(alpha = 0.68f))
+                                .padding(horizontal = 14.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = uiState.statusMessage.orEmpty(),
+                                color = ProOnSurface,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    // Shutter flash feedback
+                    if (flashAlpha > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(flashAlpha)
+                                .background(Color.White)
+                        )
+                    }
+
+                    // Countdown overlay
+                    if (uiState.countdownSeconds > 0) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.35f))
+                                .clickable { viewModel.cancelCountdown() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("${uiState.countdownSeconds}", fontSize = 88.sp, fontWeight = FontWeight.Bold, color = ProAmber)
+                                Text("Нажмите для отмены", fontSize = 13.sp, color = ProOnSurface)
+                            }
+                        }
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { viewModel.cycleAspectRatio() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                ) {
-                    Text(uiState.settings.aspectRatio.label, color = ProOnSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-                IconButton(onClick = { viewModel.cycleMeteringMode() }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.CenterFocusWeak,
-                        contentDescription = "Замер экспозиции",
-                        tint = ProOnSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(onClick = { viewModel.selectTab(ProControlTab.TONE) }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.ColorLens,
-                        contentDescription = "Цветовой тон",
-                        tint = if (uiState.settings.colorTone != ColorTonePreset.ORIGINAL || uiState.selectedTab == ProControlTab.TONE) ProAmber else ProOnSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
-        }
-    }
 
-    // Bottom Controls Deck (shared between Expert RAW docked and ПРО floating)
-    val controlsDeck: @Composable () -> Unit = {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 6.dp)
-        ) {
-            if (showPresetStrip) {
-                QuickPresetStrip(
+            // 3. Airy Bottom Deck (strictly below viewfinder — ZERO overlap)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ProBackground)
+                    .padding(top = 10.dp, bottom = 12.dp)
+            ) {
+                // Airy Preset Strip: small Floppy Save icon + light preset chips + Archive icon
+                AiryPresetStrip(
                     presets = presets,
                     activePresetId = uiState.activePresetId,
+                    onSaveClick = {
+                        triggerHaptic()
+                        showSaveDialog = true
+                    },
                     onSelectPreset = {
                         triggerHaptic()
                         viewModel.applyPreset(it)
                     },
-                    onSaveClick = { showSaveDialog = true },
-                    onOpenArchiveClick = { showArchiveSheet = true }
-                )
-                Spacer(Modifier.height(6.dp))
-            }
-
-            if (uiState.showQuickToolsBar) {
-                QuickToolsCapsule(
-                    settings = uiState.settings,
-                    onOpenSettings = { showSettingsScreen = true },
-                    onCycleTimer = { viewModel.cycleTimer() },
-                    onCycleRatio = { viewModel.cycleAspectRatio() },
-                    onCycleMetering = { viewModel.cycleMeteringMode() },
-                    onOpenTone = {
-                        viewModel.toggleQuickToolsBar()
-                        viewModel.selectTab(ProControlTab.TONE)
-                    },
-                    onToggleGrid = { viewModel.toggleGrid() },
-                    onClose = { viewModel.toggleQuickToolsBar() }
-                )
-            } else {
-                ProControlsPanel(
-                    settings = uiState.settings,
-                    capabilities = uiState.capabilities,
-                    telemetry = uiState.telemetry,
-                    selectedTab = uiState.selectedTab,
-                    onSelectTab = {
+                    onOpenArchiveClick = {
                         triggerHaptic()
-                        viewModel.selectTab(it)
-                    },
-                    onSetAutoExposure = { viewModel.setAutoExposure() },
-                    onSetIso = { viewModel.setManualIso(it) },
-                    onSetShutter = { viewModel.setManualShutter(it) },
-                    onSetEv = { viewModel.setExposureCompensation(it) },
-                    onSetAutoFocus = { viewModel.setAutoFocus() },
-                    onSetManualFocus = { viewModel.setManualFocus(it) },
-                    onSetWbMode = { viewModel.setWhiteBalanceMode(it) },
-                    onSetWbKelvin = { viewModel.setWhiteBalanceKelvin(it) },
-                    onSetColorTone = { viewModel.setColorTone(it) },
-                    onHapticTick = { triggerHaptic() }
+                        showArchiveSheet = true
+                    }
                 )
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
 
-                // Lens Selector Row: [ AF • ]  [ UW | W | T | ST ]  [ :::: ]
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    val leftPillBg = if (isSamsungProMode) Color.Black.copy(alpha = 0.45f) else Color(0xFF28282C)
-                    if (isSamsungProMode) {
-                        // In ПРО mode: quick Preset strip toggle on left
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(if (showPresetStrip) ProAmber else leftPillBg)
-                                .clickable {
-                                    triggerHaptic()
-                                    showPresetStrip = !showPresetStrip
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Tune,
-                                contentDescription = "Пресеты",
-                                tint = if (showPresetStrip) Color.Black else ProOnSurface,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    } else {
-                        // In Expert RAW mode: [ AF • ] pill on left
+                // Quick Tools Capsule OR Pro Capsule + Lens Row
+                if (uiState.showQuickToolsBar) {
+                    QuickToolsCapsule(
+                        settings = uiState.settings,
+                        onOpenSettings = { showSettingsScreen = true },
+                        onCycleTimer = { viewModel.cycleTimer() },
+                        onCycleRatio = { viewModel.cycleAspectRatio() },
+                        onCycleMetering = { viewModel.cycleMeteringMode() },
+                        onOpenTone = {
+                            viewModel.toggleQuickToolsBar()
+                            viewModel.selectTab(ProControlTab.TONE)
+                        },
+                        onToggleGrid = { viewModel.toggleGrid() },
+                        onClose = { viewModel.toggleQuickToolsBar() }
+                    )
+                } else {
+                    ProControlsPanel(
+                        settings = uiState.settings,
+                        capabilities = uiState.capabilities,
+                        telemetry = uiState.telemetry,
+                        selectedTab = uiState.selectedTab,
+                        onSelectTab = {
+                            triggerHaptic()
+                            viewModel.selectTab(it)
+                        },
+                        onSetAutoExposure = { viewModel.setAutoExposure() },
+                        onSetIso = { viewModel.setManualIso(it) },
+                        onSetShutter = { viewModel.setManualShutter(it) },
+                        onSetEv = { viewModel.setExposureCompensation(it) },
+                        onSetAutoFocus = { viewModel.setAutoFocus() },
+                        onSetManualFocus = { viewModel.setManualFocus(it) },
+                        onSetWbMode = { viewModel.setWhiteBalanceMode(it) },
+                        onSetWbKelvin = { viewModel.setWhiteBalanceKelvin(it) },
+                        onSetColorTone = { viewModel.setColorTone(it) },
+                        onHapticTick = { triggerHaptic() }
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Lens Row: [ AF • ]   [ UW | W | T | ST ]   [ :::: ]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(leftPillBg)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF222226))
                                 .clickable {
                                     triggerHaptic()
                                     viewModel.selectTab(ProControlTab.FOCUS)
                                 }
-                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -686,155 +655,126 @@ fun CameraScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
-                            Spacer(Modifier.width(7.dp))
+                            Spacer(Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(7.dp)
                                     .clip(RoundedCornerShape(2.dp))
                                     .background(ProAmber)
                             )
                         }
-                    }
 
-                    // Lens Selector: UW | W | T | ST
-                    val lenses = remember(uiState.capabilities.minZoomRatio, uiState.capabilities.maxZoomRatio) {
-                        buildList {
-                            val minZ = uiState.capabilities.minZoomRatio
-                            val maxZ = uiState.capabilities.maxZoomRatio
-                            if (minZ < 0.92f) add(LensOption("UW", minZ))
-                            add(LensOption("W", 1.0f))
-                            if (maxZ >= 2.8f) add(LensOption("T", 3.0f))
-                            if (maxZ >= 5.0f) add(LensOption("ST", if (maxZ >= 10f) 10.0f else 5.0f))
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(leftPillBg)
-                            .padding(horizontal = 4.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        val activeLens = lenses.minByOrNull { abs(it.zoom - uiState.settings.zoomRatio) }
-                        lenses.forEach { lens ->
-                            val isSelected = activeLens?.label == lens.label
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isSelected && !isSamsungProMode -> ProAmber
-                                            isSelected && isSamsungProMode -> Color.White.copy(alpha = 0.25f)
-                                            else -> Color.Transparent
-                                        }
-                                    )
-                                    .clickable {
-                                        triggerHaptic()
-                                        viewModel.setZoom(lens.zoom)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = lens.label,
-                                    color = if (isSelected && !isSamsungProMode) Color.Black else ProOnSurface,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        val lenses = remember(uiState.capabilities.minZoomRatio, uiState.capabilities.maxZoomRatio) {
+                            buildList {
+                                val minZ = uiState.capabilities.minZoomRatio
+                                val maxZ = uiState.capabilities.maxZoomRatio
+                                if (minZ < 0.92f) add(LensOption("UW", minZ))
+                                add(LensOption("W", 1.0f))
+                                if (maxZ >= 2.8f) add(LensOption("T", 3.0f))
+                                if (maxZ >= 5.0f) add(LensOption("ST", if (maxZ >= 10f) 10.0f else 5.0f))
                             }
                         }
-                    }
 
-                    // 4-dots Quick Tools button (::::)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xFF222226))
+                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            val activeLens = lenses.minByOrNull { abs(it.zoom - uiState.settings.zoomRatio) }
+                            lenses.forEach { lens ->
+                                val isSelected = activeLens?.label == lens.label
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) ProAmber else Color.Transparent)
+                                        .clickable {
+                                            triggerHaptic()
+                                            viewModel.setZoom(lens.zoom)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = lens.label,
+                                        color = if (isSelected) Color.Black else ProOnSurface,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF222226))
+                                .clickable {
+                                    triggerHaptic()
+                                    viewModel.toggleQuickToolsBar()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Apps,
+                                contentDescription = "Инструменты",
+                                tint = ProOnSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Shutter Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 34.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
-                            .background(leftPillBg)
-                            .clickable {
-                                triggerHaptic()
-                                viewModel.toggleQuickToolsBar()
-                            },
+                            .background(Color(0xFF222226))
+                            .clickable { openInGallery(context, uiState.lastCapturedUri) },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Apps,
-                            contentDescription = "Инструменты",
-                            tint = ProOnSurface,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        val bmp = lastThumbBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Галерея",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Галерея", tint = ProOnSurface, modifier = Modifier.size(21.dp))
+                        }
                     }
-                }
-            }
 
-            Spacer(Modifier.height(14.dp))
-
-            // Shutter Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 32.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Gallery Thumbnail
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF28282C))
-                        .clickable { openInGallery(context, uiState.lastCapturedUri) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    val bmp = lastThumbBitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Галерея",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = "Галерея", tint = ProOnSurface, modifier = Modifier.size(22.dp))
-                    }
-                }
-
-                // Shutter Button: Expert RAW ringed vs Samsung ПРО solid white
-                if (isSamsungProMode) {
+                    // Expert RAW Shutter Button
                     Box(
                         modifier = Modifier
                             .size(72.dp)
                             .clip(CircleShape)
-                            .background(if (uiState.isCapturing) ProAmber else Color.White)
-                            .clickable(enabled = !uiState.isCapturing) {
-                                triggerHaptic()
-                                viewModel.triggerCapture {
-                                    shutterFlashVisible = true
-                                    cameraController.takePhoto(
-                                        presetName = uiState.activePresetName,
-                                        onSaved = { uri -> viewModel.onPhotoSaved(uri) },
-                                        onError = { err -> viewModel.onPhotoError(err) }
-                                    )
-                                }
-                            }
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(74.dp)
-                            .clip(CircleShape)
-                            .border(4.dp, Color.White, CircleShape)
+                            .border(3.5.dp, Color.White, CircleShape)
                             .padding(6.dp)
                             .clip(CircleShape)
                             .background(
                                 if (uiState.isCapturing) {
                                     Brush.radialGradient(listOf(ProAmber, ProAmber.copy(alpha = 0.7f)))
                                 } else {
-                                    Brush.verticalGradient(listOf(Color(0xFF28282E), Color(0xFF0A0A0D)))
+                                    Brush.verticalGradient(listOf(Color(0xFF26262C), Color(0xFF0A0A0D)))
                                 }
                             )
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                             .clickable(enabled = !uiState.isCapturing) {
                                 triggerHaptic()
                                 viewModel.triggerCapture {
@@ -847,106 +787,61 @@ fun CameraScreen(
                                 }
                             }
                     )
-                }
 
-                // Switch Camera
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF28282C))
-                        .clickable {
-                            triggerHaptic()
-                            viewModel.toggleLensFacing()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Cameraswitch, contentDescription = "Переключить камеру", tint = ProOnSurface, modifier = Modifier.size(23.dp))
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Mode Switcher Bar at very bottom: EXPERT RAW | ПРО (like Samsung's "< ПРО" bottom bar)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ProUiStyle.entries.forEach { style ->
-                    val selected = uiState.settings.uiStyle == style
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF222226))
                             .clickable {
                                 triggerHaptic()
-                                viewModel.setUiStyle(style)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                                viewModel.toggleLensFacing()
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = style.label,
-                            color = if (selected) ProAmber else ProOnSurfaceMuted,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            letterSpacing = 0.6.sp
-                        )
+                        Icon(Icons.Default.Cameraswitch, contentDescription = "Переключить камеру", tint = ProOnSurface, modifier = Modifier.size(22.dp))
                     }
                 }
             }
         }
-    }
 
-    // Root Layout: Samsung ПРО (full-bleed viewfinder + floating controls) vs Expert RAW (framed viewfinder + black deck)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ProBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        if (isSamsungProMode) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                topBarContent()
-                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    viewfinderContent(Modifier.fillMaxSize())
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomCenter)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
-                                )
-                            )
-                    ) {
-                        controlsDeck()
+        // One UI Settings Screen mounted as overlay so camera PreviewView stays alive underneath!
+        AnimatedVisibility(
+            visible = showSettingsScreen,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            CameraSettingsScreen(
+                settings = uiState.settings,
+                presetCount = presets.size,
+                updateStatusText = settingsUpdateStatus,
+                onBack = { showSettingsScreen = false },
+                onSelectAspectRatio = { viewModel.setAspectRatio(it) },
+                onToggleHistogram = { viewModel.toggleHistogram() },
+                onToggleGrid = { viewModel.toggleGrid() },
+                onToggleLevel = { viewModel.toggleLevel() },
+                onToggleHaptics = { viewModel.toggleHaptics() },
+                onOpenArchive = { showArchiveSheet = true },
+                onCheckUpdates = {
+                    settingsUpdateStatus = "Проверка обновлений..."
+                    scope.launch {
+                        when (val res = GitHubUpdater.checkForUpdate()) {
+                            is UpdateCheckResult.UpdateAvailable -> {
+                                settingsUpdateStatus = "Доступна v${res.release.versionName}"
+                                availableRelease = res.release
+                                showSettingsScreen = false
+                            }
+                            is UpdateCheckResult.UpToDate -> {
+                                settingsUpdateStatus = "Установлена последняя версия (v${BuildConfig.VERSION_NAME})"
+                            }
+                            is UpdateCheckResult.Error -> {
+                                settingsUpdateStatus = res.message
+                            }
+                        }
                     }
-                }
-            }
-        } else {
-            Column(modifier = Modifier.fillMaxSize()) {
-                topBarContent()
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val vfMod = if (uiState.settings.aspectRatio == AspectRatioOption.RATIO_9_16) {
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp))
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(uiState.settings.aspectRatio.ratioValue)
-                            .clip(RoundedCornerShape(22.dp))
-                    }
-                    viewfinderContent(vfMod)
-                }
-                controlsDeck()
-            }
+                },
+                onResetSettings = { viewModel.resetToAuto() }
+            )
         }
     }
 
@@ -1062,6 +957,92 @@ fun CameraScreen(
 }
 
 @Composable
+private fun AiryPresetStrip(
+    presets: List<CameraPreset>,
+    activePresetId: String?,
+    onSaveClick: () -> Unit,
+    onSelectPreset: (CameraPreset) -> Unit,
+    onOpenArchiveClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Minimal Floppy Disk save icon button (no bulky text button!)
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF222226))
+                .clickable(onClick = onSaveClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Save,
+                contentDescription = "Сохранить пресет",
+                tint = ProAmber,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        Spacer(Modifier.width(8.dp))
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            presets.forEach { preset ->
+                val selected = preset.id == activePresetId
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (selected) ProAmber.copy(alpha = 0.16f) else Color.Transparent)
+                        .border(
+                            0.6.dp,
+                            if (selected) ProAmber.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f),
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable { onSelectPreset(preset) }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = preset.name,
+                        color = if (selected) ProAmber else ProOnSurfaceMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.width(8.dp))
+
+        // Compact Archive folder icon button
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF222226))
+                .clickable(onClick = onOpenArchiveClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.FolderOpen,
+                contentDescription = "Открыть архив",
+                tint = ProOnSurfaceMuted,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun QuickToolsCapsule(
     settings: com.kduni4ev.camerapreset.data.CameraSettings,
     onOpenSettings: () -> Unit,
@@ -1075,10 +1056,10 @@ private fun QuickToolsCapsule(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 14.dp)
-            .height(50.dp)
-            .clip(RoundedCornerShape(25.dp))
-            .background(Color(0xFF28282C))
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .height(48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFF222226))
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -1120,83 +1101,13 @@ private fun QuickToolsCapsule(
         }
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(28.dp)
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.14f))
                 .clickable(onClick = onClose),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = ProOnSurface, modifier = Modifier.size(17.dp))
-        }
-    }
-}
-
-@Composable
-private fun QuickPresetStrip(
-    presets: List<CameraPreset>,
-    activePresetId: String?,
-    onSelectPreset: (CameraPreset) -> Unit,
-    onSaveClick: () -> Unit,
-    onOpenArchiveClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(ProAmber)
-                .clickable(onClick = onSaveClick)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null, tint = Color.Black, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(3.dp))
-            Text("Сохранить", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        }
-
-        presets.forEach { preset ->
-            val selected = preset.id == activePresetId
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (selected) ProAmber.copy(alpha = 0.24f) else Color(0xCC242428))
-                    .border(
-                        0.75.dp,
-                        if (selected) ProAmber else Color.White.copy(alpha = 0.12f),
-                        RoundedCornerShape(16.dp)
-                    )
-                    .clickable { onSelectPreset(preset) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (preset.isFavorite) {
-                    Icon(Icons.Filled.Star, contentDescription = null, tint = ProAmber, modifier = Modifier.size(11.dp))
-                    Spacer(Modifier.width(4.dp))
-                }
-                Text(
-                    text = preset.name,
-                    color = if (selected) ProAmber else ProOnSurface,
-                    fontSize = 11.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xCC242428))
-                .clickable(onClick = onOpenArchiveClick)
-                .padding(horizontal = 10.dp, vertical = 5.dp)
-        ) {
-            Text("Архив →", color = ProOnSurfaceMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = ProOnSurface, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -1209,7 +1120,7 @@ private fun LiveHistogramOverlay(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(Color.Black.copy(alpha = 0.42f))
+            .background(Color.Black.copy(alpha = 0.38f))
             .padding(horizontal = 3.dp, vertical = 3.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1242,7 +1153,7 @@ private fun CompositionOverlay(
 ) {
     Canvas(modifier = modifier) {
         if (showGrid) {
-            val lineColor = Color.White.copy(alpha = 0.32f)
+            val lineColor = Color.White.copy(alpha = 0.28f)
             val stroke = 0.75.dp.toPx()
             val thirdW = size.width / 3f
             val thirdH = size.height / 3f
@@ -1256,16 +1167,16 @@ private fun CompositionOverlay(
             val cx = size.width / 2f
             val cy = size.height / 2f
             val isLevel = abs(tiltDegrees) < 1.6f
-            val levelColor = if (isLevel) ProAmber else Color.White.copy(alpha = 0.78f)
+            val levelColor = if (isLevel) ProAmber else Color.White.copy(alpha = 0.75f)
             val stroke = 1.5.dp.toPx()
-            val outerSpan = 42.dp.toPx()
-            val innerGap = 24.dp.toPx()
+            val outerSpan = 40.dp.toPx()
+            val innerGap = 22.dp.toPx()
 
-            drawLine(Color.White.copy(alpha = 0.45f), Offset(cx - outerSpan, cy), Offset(cx - innerGap, cy), stroke)
-            drawLine(Color.White.copy(alpha = 0.45f), Offset(cx + innerGap, cy), Offset(cx + outerSpan, cy), stroke)
+            drawLine(Color.White.copy(alpha = 0.42f), Offset(cx - outerSpan, cy), Offset(cx - innerGap, cy), stroke)
+            drawLine(Color.White.copy(alpha = 0.42f), Offset(cx + innerGap, cy), Offset(cx + outerSpan, cy), stroke)
 
             val rad = Math.toRadians((-tiltDegrees).coerceIn(-45f, 45f).toDouble())
-            val halfLen = 20.dp.toPx()
+            val halfLen = 19.dp.toPx()
             val dx = (cos(rad) * halfLen).toFloat()
             val dy = (sin(rad) * halfLen).toFloat()
             drawLine(levelColor, Offset(cx - dx, cy - dy), Offset(cx + dx, cy + dy), stroke * 1.2f)
@@ -1283,10 +1194,10 @@ private fun PermissionRequestView(onRequestPermission: () -> Unit) {
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Доступ к камере", color = ProOnSurface, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Доступ к камере и фото", color = ProOnSurface, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Чтобы настраивать фокус, экспозицию, ISO и сохранять пресеты съёмки, разрешите доступ к камере.",
+                text = "Разрешите доступ к камере и галерее, чтобы снимать в Pro-режиме и сохранять снимки.",
                 color = ProOnSurfaceMuted,
                 fontSize = 14.sp
             )
@@ -1295,7 +1206,7 @@ private fun PermissionRequestView(onRequestPermission: () -> Unit) {
                 onClick = onRequestPermission,
                 colors = ButtonDefaults.buttonColors(containerColor = ProAmber, contentColor = Color.Black)
             ) {
-                Text("Разрешить камеру", fontWeight = FontWeight.Bold)
+                Text("Предоставить доступ", fontWeight = FontWeight.Bold)
             }
         }
     }

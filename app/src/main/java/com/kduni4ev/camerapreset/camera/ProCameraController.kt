@@ -52,6 +52,7 @@ class ProCameraController(private val context: Context) {
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
     private var boundLensFacing: LensFacing? = null
+    private var boundPreviewView: PreviewView? = null
 
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -164,6 +165,7 @@ class ProCameraController(private val context: Context) {
                 camera = boundCamera
                 imageCapture = capture
                 boundLensFacing = settings.lensFacing
+                boundPreviewView = previewView
 
                 capabilities = extractCapabilities(boundCamera)
                 onCapabilitiesReady(capabilities)
@@ -174,7 +176,8 @@ class ProCameraController(private val context: Context) {
         }, ContextCompat.getMainExecutor(context))
     }
 
-    fun isBoundTo(lensFacing: LensFacing): Boolean = boundLensFacing == lensFacing && camera != null
+    fun isBoundTo(lensFacing: LensFacing, previewView: PreviewView): Boolean =
+        boundLensFacing == lensFacing && boundPreviewView === previewView && camera != null
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun extractCapabilities(cam: Camera): CameraCapabilities {
@@ -403,6 +406,7 @@ class ProCameraController(private val context: Context) {
         camera = null
         imageCapture = null
         boundLensFacing = null
+        boundPreviewView = null
     }
 
     fun shutdown() {

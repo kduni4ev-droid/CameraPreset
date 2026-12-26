@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -45,7 +44,6 @@ import com.kduni4ev.camerapreset.data.CameraCapabilities
 import com.kduni4ev.camerapreset.data.CameraSettings
 import com.kduni4ev.camerapreset.data.ColorTonePreset
 import com.kduni4ev.camerapreset.data.LiveCameraTelemetry
-import com.kduni4ev.camerapreset.data.ProUiStyle
 import com.kduni4ev.camerapreset.data.WhiteBalanceMode
 import com.kduni4ev.camerapreset.ui.theme.ProAmber
 import com.kduni4ev.camerapreset.ui.theme.ProOnSurface
@@ -53,6 +51,7 @@ import com.kduni4ev.camerapreset.ui.theme.ProOnSurfaceMuted
 import com.kduni4ev.camerapreset.ui.theme.ProSurfaceVariant
 import com.kduni4ev.camerapreset.viewmodel.ProControlTab
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -77,15 +76,8 @@ fun ProControlsPanel(
     onHapticTick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isSamsungProOverlay = settings.uiStyle == ProUiStyle.SAMSUNG_PRO
-    val capsuleBg = if (isSamsungProOverlay) {
-        Color.Black.copy(alpha = 0.45f)
-    } else {
-        Color(0xFF28282C)
-    }
-
     Column(modifier = modifier.fillMaxWidth()) {
-        // Samsung-style horizontal tick-mark dial ruler directly above the Pro pill
+        // Airy Samsung horizontal tick-mark dial ruler
         AnimatedVisibility(
             visible = selectedTab != null,
             enter = fadeIn() + expandVertically(),
@@ -95,10 +87,10 @@ fun ProControlsPanel(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color.Black.copy(alpha = 0.72f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF141417))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     when (selectedTab) {
                         ProControlTab.SHUTTER -> ShutterDialContent(
@@ -145,107 +137,66 @@ fun ProControlsPanel(
             }
         }
 
-        // Main Pro Capsule Pill — adapts cleanly between Expert RAW and Samsung ПРО layouts
+        // Sleek Samsung Expert RAW floating Pro capsule:
+        // F 1.7 | S 1/100 A | ISO 200 A | EV 0.0 | WB 5500K A
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp)
-                .height(44.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(capsuleBg)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 16.dp)
+                .height(42.dp)
+                .clip(RoundedCornerShape(21.dp))
+                .background(Color(0xFF222226))
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (isSamsungProOverlay) {
-                // Samsung ПРО style: ISO 100 A | 1/50s A | ±0.0 | AF | WB 3800K A
-                CapsuleParamItem(
-                    prefix = "ISO",
-                    value = settings.formatIso(telemetry.measuredIso),
-                    isAuto = !settings.isManualExposure,
-                    isSelected = selectedTab == ProControlTab.ISO,
-                    isManual = settings.isManualExposure,
-                    onClick = { onSelectTab(ProControlTab.ISO) }
-                )
-                CapsuleParamItem(
-                    prefix = "",
-                    value = settings.formatShutter(telemetry.measuredShutterNs),
-                    isAuto = !settings.isManualExposure,
-                    isSelected = selectedTab == ProControlTab.SHUTTER,
-                    isManual = settings.isManualExposure,
-                    onClick = { onSelectTab(ProControlTab.SHUTTER) }
-                )
-                val evMod = !settings.isManualExposure && settings.formatEv() != "0.0"
-                CapsuleParamItem(
-                    prefix = "±",
-                    value = settings.formatEv().removePrefix("+"),
-                    isAuto = false,
-                    isSelected = selectedTab == ProControlTab.EV,
-                    isManual = evMod,
-                    onClick = { onSelectTab(ProControlTab.EV) }
-                )
-                CapsuleParamItem(
-                    prefix = "",
-                    value = if (settings.isManualFocus) "MF" else "AF",
-                    isAuto = false,
-                    isSelected = selectedTab == ProControlTab.FOCUS,
-                    isManual = settings.isManualFocus,
-                    onClick = { onSelectTab(ProControlTab.FOCUS) }
-                )
-                CapsuleParamItem(
-                    prefix = "WB",
-                    value = settings.formatWhiteBalance(),
-                    isAuto = settings.whiteBalanceMode == WhiteBalanceMode.AUTO,
-                    isSelected = selectedTab == ProControlTab.WB,
-                    isManual = settings.whiteBalanceMode != WhiteBalanceMode.AUTO,
-                    onClick = { onSelectTab(ProControlTab.WB) }
-                )
-            } else {
-                // Samsung Expert RAW style: F 1.7 | S 1/100 A | ISO 200 A | EV 0.0 | WB 3900K A
-                val apertureText = telemetry.aperture?.let {
-                    String.format(Locale.US, "F %.1f", it)
-                } ?: "F 1.7"
-                Text(
-                    text = apertureText,
-                    color = ProOnSurfaceMuted.copy(alpha = 0.72f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-                CapsuleParamItem(
-                    prefix = "S",
-                    value = settings.formatShutter(telemetry.measuredShutterNs),
-                    isAuto = !settings.isManualExposure,
-                    isSelected = selectedTab == ProControlTab.SHUTTER,
-                    isManual = settings.isManualExposure,
-                    onClick = { onSelectTab(ProControlTab.SHUTTER) }
-                )
-                CapsuleParamItem(
-                    prefix = "ISO",
-                    value = settings.formatIso(telemetry.measuredIso),
-                    isAuto = !settings.isManualExposure,
-                    isSelected = selectedTab == ProControlTab.ISO,
-                    isManual = settings.isManualExposure,
-                    onClick = { onSelectTab(ProControlTab.ISO) }
-                )
-                val evMod = !settings.isManualExposure && settings.formatEv() != "0.0"
-                CapsuleParamItem(
-                    prefix = "EV",
-                    value = settings.formatEv(),
-                    isAuto = false,
-                    isSelected = selectedTab == ProControlTab.EV,
-                    isManual = evMod,
-                    onClick = { onSelectTab(ProControlTab.EV) }
-                )
-                CapsuleParamItem(
-                    prefix = "WB",
-                    value = settings.formatWhiteBalance(),
-                    isAuto = settings.whiteBalanceMode == WhiteBalanceMode.AUTO,
-                    isSelected = selectedTab == ProControlTab.WB,
-                    isManual = settings.whiteBalanceMode != WhiteBalanceMode.AUTO,
-                    onClick = { onSelectTab(ProControlTab.WB) }
-                )
-            }
+            val apertureText = telemetry.aperture?.let {
+                String.format(Locale.US, "F %.1f", it)
+            } ?: "F 1.7"
+            Text(
+                text = apertureText,
+                color = ProOnSurfaceMuted.copy(alpha = 0.68f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+
+            CapsuleParamItem(
+                prefix = "S",
+                value = settings.formatShutter(telemetry.measuredShutterNs),
+                isAuto = !settings.isManualExposure,
+                isSelected = selectedTab == ProControlTab.SHUTTER,
+                isManual = settings.isManualExposure,
+                onClick = { onSelectTab(ProControlTab.SHUTTER) }
+            )
+
+            CapsuleParamItem(
+                prefix = "ISO",
+                value = settings.formatIso(telemetry.measuredIso),
+                isAuto = !settings.isManualExposure,
+                isSelected = selectedTab == ProControlTab.ISO,
+                isManual = settings.isManualExposure,
+                onClick = { onSelectTab(ProControlTab.ISO) }
+            )
+
+            val evMod = !settings.isManualExposure && settings.formatEv() != "0.0"
+            CapsuleParamItem(
+                prefix = "EV",
+                value = settings.formatEv(),
+                isAuto = false,
+                isSelected = selectedTab == ProControlTab.EV,
+                isManual = evMod,
+                onClick = { onSelectTab(ProControlTab.EV) }
+            )
+
+            CapsuleParamItem(
+                prefix = "WB",
+                value = settings.formatWhiteBalance(),
+                isAuto = settings.whiteBalanceMode == WhiteBalanceMode.AUTO,
+                isSelected = selectedTab == ProControlTab.WB,
+                isManual = settings.whiteBalanceMode != WhiteBalanceMode.AUTO,
+                onClick = { onSelectTab(ProControlTab.WB) }
+            )
         }
     }
 }
@@ -263,7 +214,7 @@ private fun CapsuleParamItem(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (isSelected) ProAmber.copy(alpha = 0.16f) else Color.Transparent)
+            .background(if (isSelected) ProAmber.copy(alpha = 0.14f) else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -276,7 +227,7 @@ private fun CapsuleParamItem(
                 fontWeight = FontWeight.Medium,
                 maxLines = 1
             )
-            Spacer(Modifier.width(2.dp))
+            Spacer(Modifier.width(3.dp))
         }
         Text(
             text = value,
@@ -298,9 +249,6 @@ private fun CapsuleParamItem(
     }
 }
 
-/**
- * Authentic Samsung Pro / Expert RAW horizontal tick-mark dial ruler.
- */
 @Composable
 private fun SamsungTickDial(
     valueFraction: Float,
@@ -324,10 +272,10 @@ private fun SamsungTickDial(
         Text(
             text = displayLabel,
             color = if (isAuto) ProOnSurface else ProAmber,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(3.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -336,7 +284,7 @@ private fun SamsungTickDial(
             if (showAutoButton) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
                         .background(if (isAuto) ProAmber else Color.White.copy(alpha = 0.12f))
                         .clickable(onClick = onAutoClick),
@@ -345,7 +293,7 @@ private fun SamsungTickDial(
                     Text(
                         text = "A",
                         color = if (isAuto) Color.Black else ProOnSurface,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -353,13 +301,13 @@ private fun SamsungTickDial(
             }
 
             if (leftLabel.isNotEmpty()) {
-                Text(leftLabel, color = ProOnSurfaceMuted, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
+                Text(leftLabel, color = ProOnSurfaceMuted, fontSize = 10.sp, modifier = Modifier.padding(end = 6.dp))
             }
 
             Canvas(
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
+                    .height(30.dp)
                     .pointerInput(Unit) {
                         detectHorizontalDragGestures { change, dragAmount ->
                             change.consume()
@@ -386,26 +334,25 @@ private fun SamsungTickDial(
                     if (x < 0f || x > w) continue
                     val isMajor = i % 5 == 0
                     val tickHeight = if (isMajor) h * 0.56f else h * 0.30f
-                    val distRatio = (1f - (kotlin.math.abs(x - centerX) / (w * 0.52f))).coerceIn(0.15f, 1f)
+                    val distRatio = (1f - (abs(x - centerX) / (w * 0.52f))).coerceIn(0.15f, 1f)
                     drawLine(
                         color = Color.White.copy(alpha = (if (isMajor) 0.9f else 0.45f) * distRatio),
                         start = Offset(x, h - tickHeight),
                         end = Offset(x, h),
-                        strokeWidth = if (isMajor) 1.6.dp.toPx() else 1.dp.toPx()
+                        strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
                     )
                 }
 
-                // Fixed center yellow needle
                 drawLine(
                     color = ProAmber,
                     start = Offset(centerX, h * 0.14f),
                     end = Offset(centerX, h),
-                    strokeWidth = 2.2.dp.toPx()
+                    strokeWidth = 2.dp.toPx()
                 )
             }
 
             if (rightLabel.isNotEmpty()) {
-                Text(rightLabel, color = ProOnSurfaceMuted, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
+                Text(rightLabel, color = ProOnSurfaceMuted, fontSize = 10.sp, modifier = Modifier.padding(start = 6.dp))
             }
         }
     }
@@ -553,7 +500,7 @@ private fun WhiteBalanceDialContent(
             leftLabel = "2300K",
             rightLabel = "9000K"
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(5.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -588,31 +535,31 @@ private fun ColorToneContent(
 ) {
     Column {
         Text(
-            text = "Цветовой тон / Фильтр: ${settings.colorTone.label}",
+            text = "Цветовой тон: ${settings.colorTone.label}",
             color = ProOnSurface,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ColorTonePreset.entries.forEach { tone ->
                 val selected = settings.colorTone == tone
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(if (selected) ProAmber else ProSurfaceVariant)
                         .clickable { onSelectTone(tone) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = tone.label,
                         color = if (selected) Color.Black else ProOnSurface,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )
                 }
