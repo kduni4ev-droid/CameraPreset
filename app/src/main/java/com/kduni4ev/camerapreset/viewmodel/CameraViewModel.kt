@@ -4,11 +4,13 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.kduni4ev.camerapreset.data.AspectRatioOption
 import com.kduni4ev.camerapreset.data.CameraCapabilities
 import com.kduni4ev.camerapreset.data.CameraPreset
 import com.kduni4ev.camerapreset.data.CameraSettings
 import com.kduni4ev.camerapreset.data.FlashMode
 import com.kduni4ev.camerapreset.data.LensFacing
+import com.kduni4ev.camerapreset.data.LiveCameraTelemetry
 import com.kduni4ev.camerapreset.data.PresetRepository
 import com.kduni4ev.camerapreset.data.WhiteBalanceMode
 import kotlinx.coroutines.Job
@@ -22,21 +24,22 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class ProControlTab(val label: String) {
-    ISO("ISO"),
     SHUTTER("S"),
+    ISO("ISO"),
     EV("EV"),
     FOCUS("MF"),
-    WB("WB"),
-    ZOOM("ZOOM")
+    WB("WB")
 }
 
 data class CameraUiState(
     val settings: CameraSettings = CameraSettings(),
     val capabilities: CameraCapabilities = CameraCapabilities(),
+    val telemetry: LiveCameraTelemetry = LiveCameraTelemetry(),
     val activePresetId: String? = null,
     val activePresetName: String? = null,
     val isModifiedFromPreset: Boolean = false,
     val selectedTab: ProControlTab? = null,
+    val showQuickToolsBar: Boolean = false,
     val lastCapturedUri: Uri? = null,
     val isCapturing: Boolean = false,
     val countdownSeconds: Int = 0,
@@ -57,7 +60,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var messageJob: Job? = null
 
     init {
-        // Select the first preset ("Авто") as active on launch if available
         val first = presets.value.firstOrNull()
         if (first != null) {
             _uiState.update {
@@ -87,9 +89,39 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun onTelemetryUpdated(aperture: Float?, iso: Int?, shutterNs: Long?) {
+        _uiState.update { state ->
+            state.copy(
+                telemetry = state.telemetry.copy(
+                    aperture = aperture ?: state.telemetry.aperture,
+                    measuredIso = iso ?: state.telemetry.measuredIso,
+                    measuredShutterNs = shutterNs ?: state.telemetry.measuredShutterNs
+                )
+            )
+        }
+    }
+
+    fun onHistogramUpdated(bins: FloatArray) {
+        _uiState.update { state ->
+            state.copy(telemetry = state.telemetry.copy(histogramBins = bins))
+        }
+    }
+
     fun selectTab(tab: ProControlTab?) {
         _uiState.update { state ->
-            state.copy(selectedTab = if (state.selectedTab == tab) null else tab)
+            state.copy(
+                selectedTab = if (state.selectedTab == tab) null else tab,
+                showQuickToolsBar = false
+            )
+        }
+    }
+
+    fun toggleQuickToolsBar() {
+        _uiState.update { state ->
+            state.copy(
+                showQuickToolsBar = !state.showQuickToolsBar,
+                selectedTab = if (!state.showQuickToolsBar) null else state.selectedTab
+            )
         }
     }
 
@@ -112,7 +144,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isModifiedFromPreset = false
             )
         }
-        showStatus("Пресет «${preset.name}» применён")
+        showStatus("Пресет «${preset.name}»")
     }
 
     fun updateSettings(transform: (CameraSettings) -> CameraSettings) {
@@ -160,8 +192,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun cycleAspectRatio() {
+        updateSettings { s ->
+            val next = when (s.aspectRatio) {
+                AspectRatioOption.RATIO_3_4 -> AspectRatioOption.RATIO_9_16
+                AspectRatioOption.RATIO_9_16 -> AspectRatioOption.RATIO_1_1
+                AspectRatioOption.RATIO_1_1 -> AspectRatioOption.RATIO_3_4
+            }
+            s.copy(aspectRatio = next)
+        }
+    }
+
+    fun setAspectRatio(ratio: AspectRatioOption) {
+        updateSettings { it.copy(aspectRatio = ratio) }
+    }
+
     fun toggleGrid() {
         updateSettings { it.copy(gridEnabled = !it.gridEnabled) }
+    }
+
+    fun toggleLevel() {
+        updateSettings { it.copy(levelEnabled = !it.levelEnabled) }
+    }
+
+    fun toggleHistogram() {
+        updateSettings { it.copy(histogramEnabled = !it.histogramEnabled) }
+    }
+
+    fun toggleHaptics() {
+        updateSettings { it.copy(hapticsEnabled = !it.hapticsEnabled) }
     }
 
     fun setAutoExposure() {
@@ -188,6 +247,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         updateSettings { it.copy(isManualFocus = true, focusNormalized = normalized.coerceIn(0f, 1f)) }
     }
 
+    fun toggleFocusMode() {
+        val current = _uiState.value.settings
+        if (current.isManualFocus) {
+            setAutoFocus()
+        } else {
+            setManualFocus(current.focusNormalized)
+            selectTab(ProControlTab.FOCUS)
+        }
+    }
+
     fun setWhiteBalanceMode(mode: WhiteBalanceMode) {
         updateSettings { it.copy(whiteBalanceMode = mode) }
     }
@@ -210,7 +279,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         updateSettings { s ->
             CameraSettings(
                 lensFacing = s.lensFacing,
-                gridEnabled = s.gridEnabled
+                aspectRatio = s.aspectRatio,
+                gridEnabled = s.gridEnabled,
+                levelEnabled = s.levelEnabled,
+                histogramEnabled = s.histogramEnabled,
+                hapticsEnabled = s.hapticsEnabled
             )
         }
         showStatus("Сброшено на Авто")
@@ -312,7 +385,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPhotoSaved(uri: Uri) {
         _uiState.update { it.copy(isCapturing = false, lastCapturedUri = uri) }
-        showStatus("Фото сохранено в галерею")
+        showStatus("Фото сохранено")
     }
 
     fun onPhotoError(error: String) {
@@ -324,7 +397,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         messageJob?.cancel()
         _uiState.update { it.copy(statusMessage = message) }
         messageJob = viewModelScope.launch {
-            delay(2500L)
+            delay(2200L)
             _uiState.update { it.copy(statusMessage = null) }
         }
     }

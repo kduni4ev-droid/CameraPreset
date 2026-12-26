@@ -2,21 +2,28 @@ package com.kduni4ev.camerapreset.camera
 
 import android.content.ContentValues
 import android.content.Context
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.RggbChannelVector
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -32,6 +39,8 @@ import com.kduni4ev.camerapreset.data.WhiteBalanceMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.ln
 import kotlin.math.pow
@@ -44,14 +53,26 @@ class ProCameraController(private val context: Context) {
     private var imageCapture: ImageCapture? = null
     private var boundLensFacing: LensFacing? = null
 
+    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var lastTelemetryUpdateMs = 0L
+
+    @Volatile
+    private var lastHistogramUpdateMs = 0L
+
     var capabilities: CameraCapabilities = CameraCapabilities()
         private set
 
+    @OptIn(ExperimentalCamera2Interop::class)
     fun bindCamera(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
         settings: CameraSettings,
         onCapabilitiesReady: (CameraCapabilities) -> Unit,
+        onTelemetryUpdate: (aperture: Float?, iso: Int?, shutterNs: Long?) -> Unit,
+        onHistogramUpdate: (FloatArray) -> Unit,
         onError: (String) -> Unit
     ) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
@@ -65,7 +86,30 @@ class ProCameraController(private val context: Context) {
                     LensFacing.FRONT -> CameraSelector.DEFAULT_FRONT_CAMERA
                 }
 
-                val preview = Preview.Builder()
+                val previewBuilder = Preview.Builder()
+                // Attach Camera2 capture callback to read real-time ISO, Shutter, Aperture
+                Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
+                    object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            result: TotalCaptureResult
+                        ) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastTelemetryUpdateMs < 250L) return
+                            lastTelemetryUpdateMs = now
+
+                            val aperture = result.get(CaptureResult.LENS_APERTURE)
+                            val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+                            val shutter = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                            mainHandler.post {
+                                onTelemetryUpdate(aperture, iso, shutter)
+                            }
+                        }
+                    }
+                )
+
+                val preview = previewBuilder
                     .build()
                     .also { it.surfaceProvider = previewView.surfaceProvider }
 
@@ -73,12 +117,48 @@ class ProCameraController(private val context: Context) {
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .build()
 
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+
+                analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                    try {
+                        val now = System.currentTimeMillis()
+                        if (now - lastHistogramUpdateMs >= 110L) {
+                            lastHistogramUpdateMs = now
+                            val plane = imageProxy.planes[0]
+                            val buffer = plane.buffer
+                            val bins = IntArray(48)
+                            val limit = buffer.limit()
+                            val step = (limit / 1600).coerceAtLeast(1)
+                            var maxCount = 1
+                            var idx = 0
+                            while (idx < limit) {
+                                val yVal = buffer.get(idx).toInt() and 0xFF
+                                val bin = (yVal * 48) / 256
+                                val c = ++bins[bin]
+                                if (c > maxCount) maxCount = c
+                                idx += step
+                            }
+                            val normalized = FloatArray(48) { i ->
+                                (bins[i].toFloat() / maxCount.toFloat()).coerceIn(0f, 1f)
+                            }
+                            mainHandler.post { onHistogramUpdate(normalized) }
+                        }
+                    } catch (_: Exception) {
+                        // Ignore occasional frame errors
+                    } finally {
+                        imageProxy.close()
+                    }
+                }
+
                 provider.unbindAll()
                 val boundCamera = provider.bindToLifecycle(
                     lifecycleOwner,
                     selector,
                     preview,
-                    capture
+                    capture,
+                    analysis
                 )
 
                 camera = boundCamera
@@ -115,7 +195,7 @@ class ProCameraController(private val context: Context) {
         val exposureRangeRaw = c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
         val shutterRange = if (exposureRangeRaw != null) {
             val minNs = exposureRangeRaw.lower.coerceAtLeast(100_000L)
-            val maxNs = exposureRangeRaw.upper.coerceAtMost(4_000_000_000L) // Cap UI at 4s for usability
+            val maxNs = exposureRangeRaw.upper.coerceAtMost(4_000_000_000L)
             minNs..maxNs.coerceAtLeast(minNs)
         } else {
             250_000L..1_000_000_000L
@@ -136,7 +216,7 @@ class ProCameraController(private val context: Context) {
 
         val zoomState = cam.cameraInfo.zoomState.value
         val minZoom = zoomState?.minZoomRatio ?: 1f
-        val maxZoom = (zoomState?.maxZoomRatio ?: 8f).coerceAtMost(15f)
+        val maxZoom = (zoomState?.maxZoomRatio ?: 10f).coerceAtMost(20f)
 
         return CameraCapabilities(
             isoRange = isoRange,
@@ -188,7 +268,6 @@ class ProCameraController(private val context: Context) {
         // 3. Camera2 Interop for Pro Manual Controls
         val optionsBuilder = CaptureRequestOptions.Builder()
 
-        // Exposure: Manual ISO + Shutter vs Auto AE + EV compensation
         if (settings.isManualExposure && caps.supportsManualSensor) {
             val iso = settings.iso.coerceIn(caps.isoRange)
             val shutter = settings.shutterSpeedNs.coerceIn(caps.shutterSpeedRangeNs)
@@ -209,7 +288,6 @@ class ProCameraController(private val context: Context) {
             cam.cameraControl.setExposureCompensationIndex(targetEvIndex)
         }
 
-        // Focus: Manual Focus vs Continuous Auto Focus
         if (settings.isManualFocus && caps.supportsManualFocus) {
             val focusDiopters = settings.focusNormalized.coerceIn(0f, 1f) * caps.minFocusDistanceDiopters
             optionsBuilder.setCaptureRequestOption(
@@ -224,7 +302,6 @@ class ProCameraController(private val context: Context) {
             )
         }
 
-        // White Balance: Manual Kelvin RGGB Gains vs AWB Modes
         if (settings.whiteBalanceMode == WhiteBalanceMode.MANUAL_KELVIN) {
             optionsBuilder.setCaptureRequestOption(
                 CaptureRequest.CONTROL_AWB_MODE,
@@ -322,10 +399,12 @@ class ProCameraController(private val context: Context) {
         boundLensFacing = null
     }
 
+    fun shutdown() {
+        unbind()
+        analysisExecutor.shutdown()
+    }
+
     companion object {
-        /**
-         * Converts color temperature in Kelvin (2000K..10000K) to approximate Camera2 RGGB gains.
-         */
         fun kelvinToRggbGains(kelvin: Int): RggbChannelVector {
             val temp = kelvin.coerceIn(2000, 10000) / 100.0
             val red: Double
@@ -346,7 +425,6 @@ class ProCameraController(private val context: Context) {
                 blue = 255.0
             }
 
-            // Normalize relative to green so overall brightness stays balanced
             val gNorm = (green / 255.0).coerceAtLeast(0.25)
             val rGain = ((red / 255.0) / gNorm).toFloat().coerceIn(0.5f, 3.0f)
             val bGain = ((blue / 255.0) / gNorm).toFloat().coerceIn(0.5f, 3.0f)

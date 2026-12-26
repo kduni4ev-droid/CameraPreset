@@ -33,7 +33,11 @@ data class CameraPreset(
             put("zoomRatio", settings.zoomRatio.toDouble())
             put("flashMode", settings.flashMode.name)
             put("timerSeconds", settings.timerSeconds)
+            put("aspectRatio", settings.aspectRatio.name)
             put("gridEnabled", settings.gridEnabled)
+            put("levelEnabled", settings.levelEnabled)
+            put("histogramEnabled", settings.histogramEnabled)
+            put("hapticsEnabled", settings.hapticsEnabled)
         })
     }
 
@@ -50,10 +54,14 @@ data class CameraPreset(
                 focusNormalized = s.optDouble("focusNormalized", 0.0).toFloat().coerceIn(0f, 1f),
                 whiteBalanceMode = WhiteBalanceMode.fromName(s.optString("whiteBalanceMode")),
                 whiteBalanceKelvin = s.optInt("whiteBalanceKelvin", 5500).coerceIn(2000, 10000),
-                zoomRatio = s.optDouble("zoomRatio", 1.0).toFloat().coerceAtLeast(1.0f),
+                zoomRatio = s.optDouble("zoomRatio", 1.0).toFloat().coerceAtLeast(0.5f),
                 flashMode = FlashMode.fromName(s.optString("flashMode")),
                 timerSeconds = s.optInt("timerSeconds", 0).coerceIn(0, 10),
-                gridEnabled = s.optBoolean("gridEnabled", true)
+                aspectRatio = AspectRatioOption.fromName(s.optString("aspectRatio")),
+                gridEnabled = s.optBoolean("gridEnabled", true),
+                levelEnabled = s.optBoolean("levelEnabled", true),
+                histogramEnabled = s.optBoolean("histogramEnabled", true),
+                hapticsEnabled = s.optBoolean("hapticsEnabled", true)
             )
             return CameraPreset(
                 id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },

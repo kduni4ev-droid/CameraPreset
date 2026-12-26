@@ -27,23 +27,58 @@ enum class FlashMode(val label: String) {
     }
 }
 
+enum class AspectRatioOption(val label: String, val ratioValue: Float) {
+    RATIO_3_4("3:4", 3f / 4f),
+    RATIO_9_16("9:16", 9f / 16f),
+    RATIO_1_1("1:1", 1f);
+
+    companion object {
+        fun fromName(value: String?): AspectRatioOption =
+            entries.firstOrNull { it.name == value } ?: RATIO_3_4
+    }
+}
+
 enum class WhiteBalanceMode(
     val label: String,
     val shortLabel: String,
     val camera2Mode: Int
 ) {
     AUTO("Авто", "AWB", CameraMetadata.CONTROL_AWB_MODE_AUTO),
-    DAYLIGHT("Солнечно", "Солнце", CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT),
-    CLOUDY("Облачно", "Облака", CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT),
-    SHADE("Тень", "Тень", CameraMetadata.CONTROL_AWB_MODE_SHADE),
-    INCANDESCENT("Лампа накал.", "Лампа", CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT),
-    FLUORESCENT("Флуоресцент", "Флуор.", CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT),
-    TWILIGHT("Сумерки", "Сумерки", CameraMetadata.CONTROL_AWB_MODE_TWILIGHT),
+    DAYLIGHT("Солнечно", "5500K", CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT),
+    CLOUDY("Облачно", "6500K", CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT),
+    SHADE("Тень", "7500K", CameraMetadata.CONTROL_AWB_MODE_SHADE),
+    INCANDESCENT("Лампа накал.", "2800K", CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT),
+    FLUORESCENT("Флуоресцент", "4200K", CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT),
+    TWILIGHT("Сумерки", "3500K", CameraMetadata.CONTROL_AWB_MODE_TWILIGHT),
     MANUAL_KELVIN("Вручную (K)", "K", CameraMetadata.CONTROL_AWB_MODE_OFF);
 
     companion object {
         fun fromName(value: String?): WhiteBalanceMode =
             entries.firstOrNull { it.name == value } ?: AUTO
+    }
+}
+
+data class LiveCameraTelemetry(
+    val aperture: Float? = null,
+    val measuredIso: Int? = null,
+    val measuredShutterNs: Long? = null,
+    val histogramBins: FloatArray = FloatArray(0)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is LiveCameraTelemetry) return false
+        return aperture == other.aperture &&
+            measuredIso == other.measuredIso &&
+            measuredShutterNs == other.measuredShutterNs &&
+            histogramBins.contentEquals(other.histogramBins)
+    }
+
+    override fun hashCode(): Int {
+        var result = aperture?.hashCode() ?: 0
+        result = 31 * result + (measuredIso ?: 0)
+        result = 31 * result + (measuredShutterNs?.hashCode() ?: 0)
+        result = 31 * result + histogramBins.contentHashCode()
+        return result
     }
 }
 
@@ -60,14 +95,22 @@ data class CameraSettings(
     val zoomRatio: Float = 1.0f,
     val flashMode: FlashMode = FlashMode.OFF,
     val timerSeconds: Int = 0,
-    val gridEnabled: Boolean = true
+    val aspectRatio: AspectRatioOption = AspectRatioOption.RATIO_3_4,
+    val gridEnabled: Boolean = true,
+    val levelEnabled: Boolean = true,
+    val histogramEnabled: Boolean = true,
+    val hapticsEnabled: Boolean = true
 ) {
-    fun formatIso(): String = if (isManualExposure) "$iso" else "Авто"
+    fun formatIso(liveMeasuredIso: Int? = null): String = when {
+        isManualExposure -> "$iso"
+        liveMeasuredIso != null -> "$liveMeasuredIso"
+        else -> "Авто"
+    }
 
-    fun formatShutter(): String = if (isManualExposure) {
-        formatShutterSpeedNs(shutterSpeedNs)
-    } else {
-        "Авто"
+    fun formatShutter(liveMeasuredNs: Long? = null): String = when {
+        isManualExposure -> formatShutterSpeedNs(shutterSpeedNs)
+        liveMeasuredNs != null -> formatShutterSpeedNs(liveMeasuredNs)
+        else -> "Авто"
     }
 
     fun formatEv(): String {
@@ -90,6 +133,7 @@ data class CameraSettings(
 
     fun formatWhiteBalance(): String = when (whiteBalanceMode) {
         WhiteBalanceMode.MANUAL_KELVIN -> "${whiteBalanceKelvin}K"
+        WhiteBalanceMode.AUTO -> "${whiteBalanceKelvin}K"
         else -> whiteBalanceMode.shortLabel
     }
 
@@ -102,7 +146,7 @@ data class CameraSettings(
         val list = mutableListOf<String>()
         if (isManualExposure) {
             list += "ISO $iso"
-            list += formatShutterSpeedNs(shutterSpeedNs)
+            list += "S ${formatShutterSpeedNs(shutterSpeedNs)}"
         } else {
             val ev = formatEv()
             if (ev != "0.0") list += "EV $ev" else list += "AE Авто"
@@ -115,8 +159,11 @@ data class CameraSettings(
         if (whiteBalanceMode != WhiteBalanceMode.AUTO) {
             list += "WB ${formatWhiteBalance()}"
         }
-        if (zoomRatio > 1.05f) {
+        if (abs(zoomRatio - 1.0f) > 0.08f) {
             list += formatZoom()
+        }
+        if (aspectRatio != AspectRatioOption.RATIO_3_4) {
+            list += aspectRatio.label
         }
         if (flashMode != FlashMode.OFF) {
             list += "Вспышка: ${flashMode.label}"
@@ -133,9 +180,9 @@ data class CameraSettings(
             val seconds = ns / 1_000_000_000.0
             return if (seconds >= 0.45) {
                 if (seconds >= 10.0) {
-                    "${seconds.roundToInt()}с"
+                    "${seconds.roundToInt()}s"
                 } else {
-                    String.format(Locale.US, "%.1fс", seconds)
+                    String.format(Locale.US, "%.1fs", seconds)
                 }
             } else {
                 val denom = (1.0 / seconds).roundToInt().coerceAtLeast(1)

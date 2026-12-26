@@ -5,14 +5,16 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val ProAmber = Color(0xFFF5A623)
-val ProAmberDark = Color(0xFFC47F0E)
-val ProBackground = Color(0xFF0A0C10)
-val ProSurface = Color(0xFF151820)
-val ProSurfaceVariant = Color(0xFF212632)
-val ProOnSurface = Color(0xFFF3F5F8)
-val ProOnSurfaceMuted = Color(0xFF9AA1B0)
-val ProDanger = Color(0xFFE5534B)
+// Samsung One UI Pro / Expert RAW palette
+val ProAmber = Color(0xFFFFC400)
+val ProAmberDark = Color(0xFFD9A300)
+val ProBackground = Color(0xFF000000)
+val ProSurface = Color(0xFF17171A)
+val ProSurfaceVariant = Color(0xFF28282C)
+val ProCapsule = Color(0xCC242428)
+val ProOnSurface = Color(0xFFFFFFFF)
+val ProOnSurfaceMuted = Color(0xFF9E9EA6)
+val ProDanger = Color(0xFFFF4D4D)
 
 private val ProDarkColorScheme = darkColorScheme(
     primary = ProAmber,

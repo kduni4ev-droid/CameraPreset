@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
@@ -33,13 +34,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kduni4ev.camerapreset.data.CameraCapabilities
 import com.kduni4ev.camerapreset.data.CameraSettings
+import com.kduni4ev.camerapreset.data.LiveCameraTelemetry
 import com.kduni4ev.camerapreset.data.WhiteBalanceMode
 import com.kduni4ev.camerapreset.ui.theme.ProAmber
+import com.kduni4ev.camerapreset.ui.theme.ProCapsule
 import com.kduni4ev.camerapreset.ui.theme.ProOnSurface
 import com.kduni4ev.camerapreset.ui.theme.ProOnSurfaceMuted
 import com.kduni4ev.camerapreset.ui.theme.ProSurface
 import com.kduni4ev.camerapreset.ui.theme.ProSurfaceVariant
 import com.kduni4ev.camerapreset.viewmodel.ProControlTab
+import java.util.Locale
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -49,6 +53,7 @@ import kotlin.math.roundToLong
 fun ProControlsPanel(
     settings: CameraSettings,
     capabilities: CameraCapabilities,
+    telemetry: LiveCameraTelemetry,
     selectedTab: ProControlTab?,
     onSelectTab: (ProControlTab) -> Unit,
     onSetAutoExposure: () -> Unit,
@@ -59,11 +64,10 @@ fun ProControlsPanel(
     onSetManualFocus: (Float) -> Unit,
     onSetWbMode: (WhiteBalanceMode) -> Unit,
     onSetWbKelvin: (Int) -> Unit,
-    onSetZoom: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        // Expandable slider area for active Pro tab
+        // Expandable slider drawer above the Pro capsule
         AnimatedVisibility(
             visible = selectedTab != null,
             enter = fadeIn() + expandVertically(),
@@ -73,24 +77,26 @@ fun ProControlsPanel(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(ProSurface.copy(alpha = 0.90f))
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(ProSurface.copy(alpha = 0.92f))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
                     when (selectedTab) {
-                        ProControlTab.ISO -> IsoControlContent(
-                            settings = settings,
-                            capabilities = capabilities,
-                            onAuto = onSetAutoExposure,
-                            onChange = onSetIso
-                        )
                         ProControlTab.SHUTTER -> ShutterControlContent(
                             settings = settings,
                             capabilities = capabilities,
+                            liveShutterNs = telemetry.measuredShutterNs,
                             onAuto = onSetAutoExposure,
                             onChange = onSetShutter
+                        )
+                        ProControlTab.ISO -> IsoControlContent(
+                            settings = settings,
+                            capabilities = capabilities,
+                            liveIso = telemetry.measuredIso,
+                            onAuto = onSetAutoExposure,
+                            onChange = onSetIso
                         )
                         ProControlTab.EV -> EvControlContent(
                             settings = settings,
@@ -108,97 +114,127 @@ fun ProControlsPanel(
                             onSelectMode = onSetWbMode,
                             onChangeKelvin = onSetWbKelvin
                         )
-                        ProControlTab.ZOOM -> ZoomControlContent(
-                            settings = settings,
-                            capabilities = capabilities,
-                            onChange = onSetZoom
-                        )
                     }
                 }
             }
         }
 
-        // Row of 6 Pro parameter tabs
+        // Samsung Expert RAW / One UI Pro floating capsule:
+        // F 1.7 | S 1/100 A | ISO 200 A | EV 0.0 | WB 3900K A
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 14.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(ProCapsule)
+                .border(0.75.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(28.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            ProControlTab.entries.forEach { tab ->
-                val isSelected = selectedTab == tab
-                val isManuallyActive = when (tab) {
-                    ProControlTab.ISO, ProControlTab.SHUTTER -> settings.isManualExposure
-                    ProControlTab.EV -> !settings.isManualExposure && settings.formatEv() != "0.0"
-                    ProControlTab.FOCUS -> settings.isManualFocus
-                    ProControlTab.WB -> settings.whiteBalanceMode != WhiteBalanceMode.AUTO
-                    ProControlTab.ZOOM -> settings.zoomRatio > 1.05f
-                }
-                val valueText = when (tab) {
-                    ProControlTab.ISO -> settings.formatIso()
-                    ProControlTab.SHUTTER -> settings.formatShutter()
-                    ProControlTab.EV -> settings.formatEv()
-                    ProControlTab.FOCUS -> settings.formatFocus()
-                    ProControlTab.WB -> settings.formatWhiteBalance()
-                    ProControlTab.ZOOM -> settings.formatZoom()
-                }
+            // Read-only aperture readout (e.g. F 1.7)
+            val apertureText = telemetry.aperture?.let {
+                String.format(Locale.US, "F %.1f", it)
+            } ?: "F 1.8"
+            Text(
+                text = apertureText,
+                color = ProOnSurfaceMuted.copy(alpha = 0.72f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
 
-                ProTabButton(
-                    title = tab.label,
-                    value = valueText,
-                    isSelected = isSelected,
-                    isActive = isManuallyActive,
-                    onClick = { onSelectTab(tab) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            // S (Shutter)
+            CapsuleParamItem(
+                prefix = "S",
+                value = settings.formatShutter(telemetry.measuredShutterNs),
+                isAuto = !settings.isManualExposure,
+                isSelected = selectedTab == ProControlTab.SHUTTER,
+                isManual = settings.isManualExposure,
+                onClick = { onSelectTab(ProControlTab.SHUTTER) }
+            )
+
+            // ISO
+            CapsuleParamItem(
+                prefix = "ISO",
+                value = settings.formatIso(telemetry.measuredIso),
+                isAuto = !settings.isManualExposure,
+                isSelected = selectedTab == ProControlTab.ISO,
+                isManual = settings.isManualExposure,
+                onClick = { onSelectTab(ProControlTab.ISO) }
+            )
+
+            // EV
+            val evModified = !settings.isManualExposure && settings.formatEv() != "0.0"
+            CapsuleParamItem(
+                prefix = "EV",
+                value = settings.formatEv(),
+                isAuto = false,
+                isSelected = selectedTab == ProControlTab.EV,
+                isManual = evModified,
+                onClick = { onSelectTab(ProControlTab.EV) }
+            )
+
+            // WB
+            CapsuleParamItem(
+                prefix = "WB",
+                value = settings.formatWhiteBalance(),
+                isAuto = settings.whiteBalanceMode == WhiteBalanceMode.AUTO,
+                isSelected = selectedTab == ProControlTab.WB,
+                isManual = settings.whiteBalanceMode != WhiteBalanceMode.AUTO,
+                onClick = { onSelectTab(ProControlTab.WB) }
+            )
         }
     }
 }
 
 @Composable
-private fun ProTabButton(
-    title: String,
+private fun CapsuleParamItem(
+    prefix: String,
     value: String,
+    isAuto: Boolean,
     isSelected: Boolean,
-    isActive: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    isManual: Boolean,
+    onClick: () -> Unit
 ) {
-    val bgColor = when {
-        isSelected -> ProAmber.copy(alpha = 0.22f)
-        else -> ProSurface.copy(alpha = 0.78f)
-    }
-    val borderColor = when {
+    val highlightColor = when {
         isSelected -> ProAmber
-        isActive -> ProAmber.copy(alpha = 0.45f)
-        else -> Color.White.copy(alpha = 0.10f)
+        isManual -> ProAmber
+        else -> ProOnSurface
     }
-
-    Column(
-        modifier = modifier
+    Row(
+        modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+            .background(if (isSelected) ProAmber.copy(alpha = 0.16f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 3.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = title,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (isSelected || isActive) ProAmber else ProOnSurfaceMuted,
+            text = prefix,
+            color = if (isSelected || isManual) ProAmber else ProOnSurfaceMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1
         )
+        Spacer(Modifier.width(3.dp))
         Text(
             text = value,
-            fontSize = 11.sp,
+            color = highlightColor,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
-            color = ProOnSurface,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Clip
         )
+        if (isAuto) {
+            Spacer(Modifier.width(2.dp))
+            Text(
+                text = "A",
+                color = ProOnSurfaceMuted,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
     }
 }
 
@@ -206,6 +242,7 @@ private fun ProTabButton(
 private fun IsoControlContent(
     settings: CameraSettings,
     capabilities: CameraCapabilities,
+    liveIso: Int?,
     onAuto: () -> Unit,
     onChange: (Int) -> Unit
 ) {
@@ -219,13 +256,13 @@ private fun IsoControlContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Светочувствительность ISO: ${settings.formatIso()}",
+                text = "ISO: ${settings.formatIso(liveIso)}",
                 color = ProOnSurface,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.SemiBold
             )
             MiniActionChip(
-                text = "Авто",
+                text = "AUTO",
                 selected = !settings.isManualExposure,
                 onClick = onAuto
             )
@@ -241,7 +278,6 @@ private fun IsoControlContent(
             return
         }
 
-        // Logarithmic slider for ISO
         val logMin = ln(minIso.toFloat())
         val logMax = ln(maxIso.toFloat())
         val currentLog = ln(settings.iso.coerceIn(minIso, maxIso).toFloat())
@@ -257,7 +293,7 @@ private fun IsoControlContent(
             colors = proSliderColors()
         )
 
-        val quickValues = listOf(100, 200, 400, 800, 1600, 3200).filter { it in minIso..maxIso }
+        val quickValues = listOf(50, 100, 200, 400, 800, 1600, 3200).filter { it in minIso..maxIso }
         if (quickValues.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -281,6 +317,7 @@ private fun IsoControlContent(
 private fun ShutterControlContent(
     settings: CameraSettings,
     capabilities: CameraCapabilities,
+    liveShutterNs: Long?,
     onAuto: () -> Unit,
     onChange: (Long) -> Unit
 ) {
@@ -294,13 +331,13 @@ private fun ShutterControlContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Выдержка: ${settings.formatShutter()}",
+                text = "Выдержка (S): ${settings.formatShutter(liveShutterNs)}",
                 color = ProOnSurface,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.SemiBold
             )
             MiniActionChip(
-                text = "Авто",
+                text = "AUTO",
                 selected = !settings.isManualExposure,
                 onClick = onAuto
             )
@@ -331,12 +368,13 @@ private fun ShutterControlContent(
         )
 
         val quickShutters = listOf(
-            "1/2000" to 500_000L,
-            "1/500" to 2_000_000L,
-            "1/125" to 8_000_000L,
+            "1/4000" to 250_000L,
+            "1/1000" to 1_000_000L,
+            "1/250" to 4_000_000L,
+            "1/100" to 10_000_000L,
             "1/30" to 33_333_333L,
             "1/8" to 125_000_000L,
-            "1с" to 1_000_000_000L
+            "1.0s" to 1_000_000_000L
         ).filter { it.second in minNs..maxNs }
 
         if (quickShutters.isNotEmpty()) {
@@ -374,24 +412,15 @@ private fun EvControlContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Экспокоррекция (EV): ${settings.formatEv()}",
+                text = "Экспозиция (EV): ${settings.formatEv()}",
                 color = ProOnSurface,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.SemiBold
             )
             MiniActionChip(
                 text = "0.0",
                 selected = !settings.isManualExposure && settings.formatEv() == "0.0",
                 onClick = { onChange(0f) }
-            )
-        }
-
-        if (settings.isManualExposure) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "При изменении EV экспозиция переключится в Авто-режим.",
-                color = ProOnSurfaceMuted,
-                fontSize = 11.sp
             )
         }
 
@@ -424,10 +453,10 @@ private fun FocusControlContent(
                 text = "Фокус: ${settings.formatFocus()}",
                 color = ProOnSurface,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.SemiBold
             )
             MiniActionChip(
-                text = "Авто (AF)",
+                text = "AF",
                 selected = !settings.isManualFocus,
                 onClick = onAuto
             )
@@ -447,7 +476,7 @@ private fun FocusControlContent(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("∞", color = ProOnSurfaceMuted, fontSize = 14.sp, modifier = Modifier.padding(end = 6.dp))
+            Text("∞", color = ProOnSurfaceMuted, fontSize = 15.sp, modifier = Modifier.padding(end = 6.dp))
             Slider(
                 value = settings.focusNormalized,
                 onValueChange = onChange,
@@ -458,12 +487,9 @@ private fun FocusControlContent(
             Text("Макро", color = ProOnSurfaceMuted, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             MiniActionChip(
-                text = "Бесконечность ∞",
+                text = "∞ Даль",
                 selected = settings.isManualFocus && settings.focusNormalized <= 0.03f,
                 onClick = { onChange(0f) }
             )
@@ -489,10 +515,10 @@ private fun WhiteBalanceControlContent(
 ) {
     Column {
         Text(
-            text = "Баланс белого: ${settings.formatWhiteBalance()}",
+            text = "Баланс белого (WB): ${settings.formatWhiteBalance()}",
             color = ProOnSurface,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.SemiBold
         )
         Spacer(Modifier.height(8.dp))
 
@@ -534,41 +560,6 @@ private fun WhiteBalanceControlContent(
 }
 
 @Composable
-private fun ZoomControlContent(
-    settings: CameraSettings,
-    capabilities: CameraCapabilities,
-    onChange: (Float) -> Unit
-) {
-    val minZ = capabilities.minZoomRatio
-    val maxZ = capabilities.maxZoomRatio.coerceAtLeast(minZ + 0.5f)
-
-    Column {
-        Text(
-            text = "Приближение: ${settings.formatZoom()}",
-            color = ProOnSurface,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium
-        )
-        Slider(
-            value = settings.zoomRatio.coerceIn(minZ, maxZ),
-            onValueChange = onChange,
-            valueRange = minZ..maxZ,
-            colors = proSliderColors()
-        )
-        val quickZooms = listOf(1.0f, 2.0f, 3.0f, 5.0f).filter { it in minZ..maxZ }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            quickZooms.forEach { z ->
-                MiniActionChip(
-                    text = "${z.toInt()}x",
-                    selected = kotlin.math.abs(settings.zoomRatio - z) < 0.08f,
-                    onClick = { onChange(z) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun MiniActionChip(
     text: String,
     selected: Boolean,
@@ -576,7 +567,7 @@ private fun MiniActionChip(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(if (selected) ProAmber else ProSurfaceVariant)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -584,8 +575,8 @@ private fun MiniActionChip(
         Text(
             text = text,
             color = if (selected) Color.Black else ProOnSurface,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1
         )
     }
