@@ -8,10 +8,13 @@ import com.kduni4ev.camerapreset.data.AspectRatioOption
 import com.kduni4ev.camerapreset.data.CameraCapabilities
 import com.kduni4ev.camerapreset.data.CameraPreset
 import com.kduni4ev.camerapreset.data.CameraSettings
+import com.kduni4ev.camerapreset.data.ColorTonePreset
 import com.kduni4ev.camerapreset.data.FlashMode
 import com.kduni4ev.camerapreset.data.LensFacing
 import com.kduni4ev.camerapreset.data.LiveCameraTelemetry
+import com.kduni4ev.camerapreset.data.MeteringMode
 import com.kduni4ev.camerapreset.data.PresetRepository
+import com.kduni4ev.camerapreset.data.ProUiStyle
 import com.kduni4ev.camerapreset.data.WhiteBalanceMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -28,7 +31,8 @@ enum class ProControlTab(val label: String) {
     ISO("ISO"),
     EV("EV"),
     FOCUS("MF"),
-    WB("WB")
+    WB("WB"),
+    TONE("Тон")
 }
 
 data class CameraUiState(
@@ -273,6 +277,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setZoom(zoom: Float) {
         val caps = _uiState.value.capabilities
         updateSettings { it.copy(zoomRatio = zoom.coerceIn(caps.minZoomRatio, caps.maxZoomRatio)) }
+    }
+
+    fun toggleUiStyle() {
+        updateSettings { s ->
+            val next = if (s.uiStyle == ProUiStyle.EXPERT_RAW) ProUiStyle.SAMSUNG_PRO else ProUiStyle.EXPERT_RAW
+            s.copy(uiStyle = next)
+        }
+    }
+
+    fun setUiStyle(style: ProUiStyle) {
+        updateSettings { it.copy(uiStyle = style) }
+    }
+
+    fun cycleMeteringMode() {
+        updateSettings { s ->
+            val next = when (s.meteringMode) {
+                MeteringMode.CENTER -> MeteringMode.MATRIX
+                MeteringMode.MATRIX -> MeteringMode.SPOT
+                MeteringMode.SPOT -> MeteringMode.CENTER
+            }
+            s.copy(meteringMode = next)
+        }
+        val mode = _uiState.value.settings.meteringMode
+        showStatus("Замер: ${mode.label}")
+    }
+
+    fun setColorTone(tone: ColorTonePreset) {
+        updateSettings { it.copy(colorTone = tone) }
     }
 
     fun resetToAuto() {

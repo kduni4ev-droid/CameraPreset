@@ -69,7 +69,7 @@ object GitHubUpdater {
                     if (name.endsWith(".apk", ignoreCase = true)) {
                         apkUrl = asset.optString("browser_download_url", "")
                         apkSize = asset.optLong("size", 0L)
-                        if (name.equals("CameraPreset.apk", ignoreCase = true)) break
+                        if (name.startsWith("CameraPreset", ignoreCase = true)) break
                     }
                 }
             }

@@ -325,6 +325,12 @@ class ProCameraController(private val context: Context) {
             optionsBuilder.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, awbMode)
         }
 
+        // Color Tone / Effect Mode
+        optionsBuilder.setCaptureRequestOption(
+            CaptureRequest.CONTROL_EFFECT_MODE,
+            settings.colorTone.camera2Effect
+        )
+
         val c2Control = Camera2CameraControl.from(cam.cameraControl)
         c2Control.setCaptureRequestOptions(optionsBuilder.build())
     }

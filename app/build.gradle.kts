@@ -21,8 +21,8 @@ android {
         applicationId = "com.kduni4ev.camerapreset"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -66,7 +66,7 @@ android {
         outputs.all {
             val outputImpl = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
             outputImpl.outputFileName = if (variant.buildType.name == "release") {
-                "CameraPreset.apk"
+                "CameraPreset-v${variant.versionName}.apk"
             } else {
                 "CameraPreset-${variant.buildType.name}.apk"
             }

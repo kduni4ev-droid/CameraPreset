@@ -21,6 +21,7 @@ data class CameraPreset(
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
         put("settings", JSONObject().apply {
+            put("uiStyle", settings.uiStyle.name)
             put("lensFacing", settings.lensFacing.name)
             put("isManualExposure", settings.isManualExposure)
             put("exposureCompensationStops", settings.exposureCompensationStops.toDouble())
@@ -30,6 +31,8 @@ data class CameraPreset(
             put("focusNormalized", settings.focusNormalized.toDouble())
             put("whiteBalanceMode", settings.whiteBalanceMode.name)
             put("whiteBalanceKelvin", settings.whiteBalanceKelvin)
+            put("meteringMode", settings.meteringMode.name)
+            put("colorTone", settings.colorTone.name)
             put("zoomRatio", settings.zoomRatio.toDouble())
             put("flashMode", settings.flashMode.name)
             put("timerSeconds", settings.timerSeconds)
@@ -45,6 +48,7 @@ data class CameraPreset(
         fun fromJson(obj: JSONObject): CameraPreset {
             val s = obj.optJSONObject("settings") ?: JSONObject()
             val settings = CameraSettings(
+                uiStyle = ProUiStyle.fromName(s.optString("uiStyle")),
                 lensFacing = LensFacing.fromName(s.optString("lensFacing")),
                 isManualExposure = s.optBoolean("isManualExposure", false),
                 exposureCompensationStops = s.optDouble("exposureCompensationStops", 0.0).toFloat(),
@@ -54,6 +58,8 @@ data class CameraPreset(
                 focusNormalized = s.optDouble("focusNormalized", 0.0).toFloat().coerceIn(0f, 1f),
                 whiteBalanceMode = WhiteBalanceMode.fromName(s.optString("whiteBalanceMode")),
                 whiteBalanceKelvin = s.optInt("whiteBalanceKelvin", 5500).coerceIn(2000, 10000),
+                meteringMode = MeteringMode.fromName(s.optString("meteringMode")),
+                colorTone = ColorTonePreset.fromName(s.optString("colorTone")),
                 zoomRatio = s.optDouble("zoomRatio", 1.0).toFloat().coerceAtLeast(0.5f),
                 flashMode = FlashMode.fromName(s.optString("flashMode")),
                 timerSeconds = s.optInt("timerSeconds", 0).coerceIn(0, 10),

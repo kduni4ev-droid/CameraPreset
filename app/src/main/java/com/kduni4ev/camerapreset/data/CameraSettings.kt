@@ -5,6 +5,44 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+enum class ProUiStyle(val label: String) {
+    EXPERT_RAW("EXPERT RAW"),
+    SAMSUNG_PRO("ПРО");
+
+    companion object {
+        fun fromName(value: String?): ProUiStyle =
+            entries.firstOrNull { it.name == value } ?: EXPERT_RAW
+    }
+}
+
+enum class MeteringMode(val label: String, val shortLabel: String) {
+    CENTER("Центрально-взвеш.", "Центр"),
+    MATRIX("Матричный", "Матрица"),
+    SPOT("Точечный", "Точка");
+
+    companion object {
+        fun fromName(value: String?): MeteringMode =
+            entries.firstOrNull { it.name == value } ?: CENTER
+    }
+}
+
+enum class ColorTonePreset(
+    val label: String,
+    val camera2Effect: Int
+) {
+    ORIGINAL("Оригинал", CameraMetadata.CONTROL_EFFECT_MODE_OFF),
+    MONO("Ч/Б Моно", CameraMetadata.CONTROL_EFFECT_MODE_MONO),
+    SEPIA("Сепия", CameraMetadata.CONTROL_EFFECT_MODE_SEPIA),
+    NEGATIVE("Негатив", CameraMetadata.CONTROL_EFFECT_MODE_NEGATIVE),
+    POSTERIZE("Постер", CameraMetadata.CONTROL_EFFECT_MODE_POSTERIZE),
+    AQUA("Аква", CameraMetadata.CONTROL_EFFECT_MODE_AQUA);
+
+    companion object {
+        fun fromName(value: String?): ColorTonePreset =
+            entries.firstOrNull { it.name == value } ?: ORIGINAL
+    }
+}
+
 enum class LensFacing(val label: String) {
     BACK("Основная"),
     FRONT("Фронтальная");
@@ -44,13 +82,13 @@ enum class WhiteBalanceMode(
     val camera2Mode: Int
 ) {
     AUTO("Авто", "AWB", CameraMetadata.CONTROL_AWB_MODE_AUTO),
-    DAYLIGHT("Солнечно", "5500K", CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT),
+    DAYLIGHT("Солнце", "5500K", CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT),
     CLOUDY("Облачно", "6500K", CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT),
     SHADE("Тень", "7500K", CameraMetadata.CONTROL_AWB_MODE_SHADE),
-    INCANDESCENT("Лампа накал.", "2800K", CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT),
-    FLUORESCENT("Флуоресцент", "4200K", CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT),
+    INCANDESCENT("Лампа", "2800K", CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT),
+    FLUORESCENT("Флуор.", "4200K", CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT),
     TWILIGHT("Сумерки", "3500K", CameraMetadata.CONTROL_AWB_MODE_TWILIGHT),
-    MANUAL_KELVIN("Вручную (K)", "K", CameraMetadata.CONTROL_AWB_MODE_OFF);
+    MANUAL_KELVIN("Кельвины", "K", CameraMetadata.CONTROL_AWB_MODE_OFF);
 
     companion object {
         fun fromName(value: String?): WhiteBalanceMode =
@@ -83,6 +121,7 @@ data class LiveCameraTelemetry(
 }
 
 data class CameraSettings(
+    val uiStyle: ProUiStyle = ProUiStyle.EXPERT_RAW,
     val lensFacing: LensFacing = LensFacing.BACK,
     val isManualExposure: Boolean = false,
     val exposureCompensationStops: Float = 0f,
@@ -92,6 +131,8 @@ data class CameraSettings(
     val focusNormalized: Float = 0f, // 0f = infinity, 1f = macro closest
     val whiteBalanceMode: WhiteBalanceMode = WhiteBalanceMode.AUTO,
     val whiteBalanceKelvin: Int = 5500,
+    val meteringMode: MeteringMode = MeteringMode.CENTER,
+    val colorTone: ColorTonePreset = ColorTonePreset.ORIGINAL,
     val zoomRatio: Float = 1.0f,
     val flashMode: FlashMode = FlashMode.OFF,
     val timerSeconds: Int = 0,
@@ -104,13 +145,13 @@ data class CameraSettings(
     fun formatIso(liveMeasuredIso: Int? = null): String = when {
         isManualExposure -> "$iso"
         liveMeasuredIso != null -> "$liveMeasuredIso"
-        else -> "Авто"
+        else -> "200"
     }
 
     fun formatShutter(liveMeasuredNs: Long? = null): String = when {
         isManualExposure -> formatShutterSpeedNs(shutterSpeedNs)
         liveMeasuredNs != null -> formatShutterSpeedNs(liveMeasuredNs)
-        else -> "Авто"
+        else -> "1/60"
     }
 
     fun formatEv(): String {
@@ -139,9 +180,6 @@ data class CameraSettings(
 
     fun formatZoom(): String = String.format(Locale.US, "%.1fx", zoomRatio)
 
-    /**
-     * Compact tags displayed on preset archive cards and save dialog.
-     */
     fun summaryBadges(): List<String> {
         val list = mutableListOf<String>()
         if (isManualExposure) {
@@ -151,32 +189,20 @@ data class CameraSettings(
             val ev = formatEv()
             if (ev != "0.0") list += "EV $ev" else list += "AE Авто"
         }
-        if (isManualFocus) {
-            list += "MF ${formatFocus()}"
-        } else {
-            list += "AF"
-        }
-        if (whiteBalanceMode != WhiteBalanceMode.AUTO) {
-            list += "WB ${formatWhiteBalance()}"
-        }
-        if (abs(zoomRatio - 1.0f) > 0.08f) {
-            list += formatZoom()
-        }
-        if (aspectRatio != AspectRatioOption.RATIO_3_4) {
-            list += aspectRatio.label
-        }
-        if (flashMode != FlashMode.OFF) {
-            list += "Вспышка: ${flashMode.label}"
-        }
-        if (timerSeconds > 0) {
-            list += "${timerSeconds}с"
-        }
+        if (isManualFocus) list += "MF ${formatFocus()}" else list += "AF"
+        if (whiteBalanceMode != WhiteBalanceMode.AUTO) list += "WB ${formatWhiteBalance()}"
+        if (colorTone != ColorTonePreset.ORIGINAL) list += colorTone.label
+        if (meteringMode != MeteringMode.CENTER) list += "Замер: ${meteringMode.shortLabel}"
+        if (abs(zoomRatio - 1.0f) > 0.08f) list += formatZoom()
+        if (aspectRatio != AspectRatioOption.RATIO_3_4) list += aspectRatio.label
+        if (flashMode != FlashMode.OFF) list += "Вспышка: ${flashMode.label}"
+        if (timerSeconds > 0) list += "${timerSeconds}с"
         return list
     }
 
     companion object {
         fun formatShutterSpeedNs(ns: Long): String {
-            if (ns <= 0L) return "Авто"
+            if (ns <= 0L) return "1/60"
             val seconds = ns / 1_000_000_000.0
             return if (seconds >= 0.45) {
                 if (seconds >= 10.0) {
