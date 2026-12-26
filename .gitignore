@@ -14,3 +14,6 @@
 *.dex
 *.class
 *.log
+*.jks
+*.keystore
+/keystore.properties
