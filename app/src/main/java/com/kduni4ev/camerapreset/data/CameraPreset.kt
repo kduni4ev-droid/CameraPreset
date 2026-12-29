@@ -25,7 +25,6 @@ data class CameraPreset(
 
     companion object {
         fun settingsToJson(settings: CameraSettings): JSONObject = JSONObject().apply {
-            put("uiStyle", settings.uiStyle.name)
             put("lensFacing", settings.lensFacing.name)
             put("isManualExposure", settings.isManualExposure)
             put("exposureCompensationStops", settings.exposureCompensationStops.toDouble())
@@ -48,7 +47,6 @@ data class CameraPreset(
         }
 
         fun settingsFromJson(s: JSONObject): CameraSettings = CameraSettings(
-            uiStyle = ProUiStyle.fromName(s.optString("uiStyle")),
             lensFacing = LensFacing.fromName(s.optString("lensFacing")),
             isManualExposure = s.optBoolean("isManualExposure", false),
             exposureCompensationStops = s.optDouble("exposureCompensationStops", 0.0).toFloat(),

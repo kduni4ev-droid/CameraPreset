@@ -2,18 +2,22 @@ package com.kduni4ev.camerapreset.camera
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Rect
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.RggbChannelVector
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Rational
+import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -27,14 +31,18 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.kduni4ev.camerapreset.data.AspectRatioOption
 import com.kduni4ev.camerapreset.data.CameraCapabilities
 import com.kduni4ev.camerapreset.data.CameraSettings
 import com.kduni4ev.camerapreset.data.FlashMode
 import com.kduni4ev.camerapreset.data.LensFacing
+import com.kduni4ev.camerapreset.data.MeteringMode
 import com.kduni4ev.camerapreset.data.WhiteBalanceMode
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -53,9 +61,15 @@ class ProCameraController(private val context: Context) {
     private var imageCapture: ImageCapture? = null
     private var boundLensFacing: LensFacing? = null
     private var boundPreviewView: PreviewView? = null
+    private var boundAspectRatio: AspectRatioOption? = null
+    private var sensorActiveArray: Rect? = null
+    private var maxAeRegions: Int = 0
 
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    var isHistogramActive: Boolean = true
 
     @Volatile
     private var lastTelemetryUpdateMs = 0L
@@ -124,6 +138,7 @@ class ProCameraController(private val context: Context) {
 
                 analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                     try {
+                        if (!isHistogramActive) return@setAnalyzer
                         val now = System.currentTimeMillis()
                         if (now - lastHistogramUpdateMs >= 110L) {
                             lastHistogramUpdateMs = now
@@ -153,19 +168,34 @@ class ProCameraController(private val context: Context) {
                     }
                 }
 
+                val viewPortRational = when (settings.aspectRatio) {
+                    AspectRatioOption.RATIO_3_4 -> Rational(3, 4)
+                    AspectRatioOption.RATIO_9_16 -> Rational(9, 16)
+                    AspectRatioOption.RATIO_1_1 -> Rational(1, 1)
+                }
+                val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
+                val viewPort = ViewPort.Builder(viewPortRational, rotation)
+                    .setScaleType(ViewPort.FILL_CENTER)
+                    .build()
+                val useCaseGroup = UseCaseGroup.Builder()
+                    .addUseCase(preview)
+                    .addUseCase(capture)
+                    .addUseCase(analysis)
+                    .setViewPort(viewPort)
+                    .build()
+
                 provider.unbindAll()
                 val boundCamera = provider.bindToLifecycle(
                     lifecycleOwner,
                     selector,
-                    preview,
-                    capture,
-                    analysis
+                    useCaseGroup
                 )
 
                 camera = boundCamera
                 imageCapture = capture
                 boundLensFacing = settings.lensFacing
                 boundPreviewView = previewView
+                boundAspectRatio = settings.aspectRatio
 
                 capabilities = extractCapabilities(boundCamera)
                 onCapabilitiesReady(capabilities)
@@ -176,12 +206,17 @@ class ProCameraController(private val context: Context) {
         }, ContextCompat.getMainExecutor(context))
     }
 
-    fun isBoundTo(lensFacing: LensFacing, previewView: PreviewView): Boolean =
-        boundLensFacing == lensFacing && boundPreviewView === previewView && camera != null
+    fun isBoundTo(lensFacing: LensFacing, previewView: PreviewView, aspectRatio: AspectRatioOption): Boolean =
+        boundLensFacing == lensFacing &&
+            boundPreviewView === previewView &&
+            boundAspectRatio == aspectRatio &&
+            camera != null
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun extractCapabilities(cam: Camera): CameraCapabilities {
         val c2Info = Camera2CameraInfo.from(cam.cameraInfo)
+        sensorActiveArray = c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        maxAeRegions = c2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
 
         val capsArray = c2Info.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         val supportsManualSensor = capsArray?.contains(
@@ -289,6 +324,13 @@ class ProCameraController(private val context: Context) {
                 .roundToInt()
                 .coerceIn(caps.evIndexRange)
             cam.cameraControl.setExposureCompensationIndex(targetEvIndex)
+
+            // Apply real AE metering region (Spot / Center-weighted / Matrix) when supported
+            val activeRect = sensorActiveArray
+            if (activeRect != null && maxAeRegions > 0) {
+                val region = buildMeteringRegion(activeRect, settings.meteringMode)
+                optionsBuilder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
+            }
         }
 
         if (settings.isManualFocus && caps.supportsManualFocus) {
@@ -407,11 +449,32 @@ class ProCameraController(private val context: Context) {
         imageCapture = null
         boundLensFacing = null
         boundPreviewView = null
+        boundAspectRatio = null
     }
 
     fun shutdown() {
         unbind()
         analysisExecutor.shutdown()
+    }
+
+    private fun buildMeteringRegion(activeArray: Rect, mode: MeteringMode): MeteringRectangle {
+        val w = activeArray.width()
+        val h = activeArray.height()
+        val fraction = when (mode) {
+            MeteringMode.SPOT -> 0.20f
+            MeteringMode.CENTER -> 0.55f
+            MeteringMode.MATRIX -> 1.0f
+        }
+        val rw = (w * fraction).roundToInt().coerceAtLeast(1)
+        val rh = (h * fraction).roundToInt().coerceAtLeast(1)
+        val left = activeArray.left + (w - rw) / 2
+        val top = activeArray.top + (h - rh) / 2
+        val weight = when (mode) {
+            MeteringMode.SPOT -> MeteringRectangle.METERING_WEIGHT_MAX
+            MeteringMode.CENTER -> (MeteringRectangle.METERING_WEIGHT_MAX * 0.75f).roundToInt()
+            MeteringMode.MATRIX -> (MeteringRectangle.METERING_WEIGHT_MAX * 0.5f).roundToInt()
+        }
+        return MeteringRectangle(left, top, rw, rh, weight)
     }
 
     companion object {

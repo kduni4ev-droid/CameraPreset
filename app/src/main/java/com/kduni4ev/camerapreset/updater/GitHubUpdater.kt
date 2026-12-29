@@ -198,6 +198,15 @@ object GitHubUpdater {
         context.startActivity(intent)
     }
 
+    fun cleanupOldUpdates(context: Context) {
+        runCatching {
+            val updatesDir = File(context.cacheDir, "updates")
+            if (updatesDir.exists() && updatesDir.isDirectory) {
+                updatesDir.listFiles()?.forEach { it.delete() }
+            }
+        }
+    }
+
     internal fun isNewerVersion(remote: String, current: String): Boolean {
         val rParts = remote.split(".").mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
         val cParts = current.split(".").mapNotNull { it.filter(Char::isDigit).toIntOrNull() }

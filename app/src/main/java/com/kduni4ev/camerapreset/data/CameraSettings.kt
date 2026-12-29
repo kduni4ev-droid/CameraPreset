@@ -5,16 +5,6 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class ProUiStyle(val label: String) {
-    EXPERT_RAW("EXPERT RAW"),
-    SAMSUNG_PRO("ПРО");
-
-    companion object {
-        fun fromName(value: String?): ProUiStyle =
-            entries.firstOrNull { it.name == value } ?: EXPERT_RAW
-    }
-}
-
 enum class MeteringMode(val label: String, val shortLabel: String) {
     CENTER("Центрально-взвеш.", "Центр"),
     MATRIX("Матричный", "Матрица"),
@@ -121,7 +111,6 @@ data class LiveCameraTelemetry(
 }
 
 data class CameraSettings(
-    val uiStyle: ProUiStyle = ProUiStyle.EXPERT_RAW,
     val lensFacing: LensFacing = LensFacing.BACK,
     val isManualExposure: Boolean = false,
     val exposureCompensationStops: Float = 0f,

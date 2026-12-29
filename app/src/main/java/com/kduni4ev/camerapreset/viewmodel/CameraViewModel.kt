@@ -16,7 +16,6 @@ import com.kduni4ev.camerapreset.data.LensFacing
 import com.kduni4ev.camerapreset.data.LiveCameraTelemetry
 import com.kduni4ev.camerapreset.data.MeteringMode
 import com.kduni4ev.camerapreset.data.PresetRepository
-import com.kduni4ev.camerapreset.data.ProUiStyle
 import com.kduni4ev.camerapreset.data.WhiteBalanceMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -40,7 +39,6 @@ enum class ProControlTab(val label: String) {
 data class CameraUiState(
     val settings: CameraSettings = CameraSettings(),
     val capabilities: CameraCapabilities = CameraCapabilities(),
-    val telemetry: LiveCameraTelemetry = LiveCameraTelemetry(),
     val activePresetId: String? = null,
     val activePresetName: String? = null,
     val isModifiedFromPreset: Boolean = false,
@@ -63,6 +61,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
+
+    // Isolated high-frequency flows so live telemetry/histogram never recompose the entire CameraScreen
+    private val _telemetry = MutableStateFlow(LiveCameraTelemetry())
+    val telemetry: StateFlow<LiveCameraTelemetry> = _telemetry.asStateFlow()
+
+    private val _histogramBins = MutableStateFlow(FloatArray(0))
+    val histogramBins: StateFlow<FloatArray> = _histogramBins.asStateFlow()
 
     private var timerJob: Job? = null
     private var messageJob: Job? = null
@@ -143,21 +148,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onTelemetryUpdated(aperture: Float?, iso: Int?, shutterNs: Long?) {
-        _uiState.update { state ->
-            state.copy(
-                telemetry = state.telemetry.copy(
-                    aperture = aperture ?: state.telemetry.aperture,
-                    measuredIso = iso ?: state.telemetry.measuredIso,
-                    measuredShutterNs = shutterNs ?: state.telemetry.measuredShutterNs
-                )
+        _telemetry.update { t ->
+            t.copy(
+                aperture = aperture ?: t.aperture,
+                measuredIso = iso ?: t.measuredIso,
+                measuredShutterNs = shutterNs ?: t.measuredShutterNs
             )
         }
     }
 
     fun onHistogramUpdated(bins: FloatArray) {
-        _uiState.update { state ->
-            state.copy(telemetry = state.telemetry.copy(histogramBins = bins))
-        }
+        _histogramBins.value = bins
     }
 
     fun selectTab(tab: ProControlTab?) {
@@ -328,17 +329,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setZoom(zoom: Float) {
         val caps = _uiState.value.capabilities
         updateSettings { it.copy(zoomRatio = zoom.coerceIn(caps.minZoomRatio, caps.maxZoomRatio)) }
-    }
-
-    fun toggleUiStyle() {
-        updateSettings { s ->
-            val next = if (s.uiStyle == ProUiStyle.EXPERT_RAW) ProUiStyle.SAMSUNG_PRO else ProUiStyle.EXPERT_RAW
-            s.copy(uiStyle = next)
-        }
-    }
-
-    fun setUiStyle(style: ProUiStyle) {
-        updateSettings { it.copy(uiStyle = style) }
     }
 
     fun cycleMeteringMode() {

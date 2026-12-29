@@ -1,15 +1,20 @@
 package com.kduni4ev.camerapreset.data
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
 class PresetRepository(context: Context) {
 
     private val storageFile = File(context.applicationContext.filesDir, "camera_presets.json")
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _presets = MutableStateFlow<List<CameraPreset>>(emptyList())
     val presets: StateFlow<List<CameraPreset>> = _presets.asStateFlow()
@@ -116,12 +121,17 @@ class PresetRepository(context: Context) {
         )
 
     private fun persist(list: List<CameraPreset>) {
-        runCatching {
-            val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
-            tmp.writeText(CameraPreset.listToJsonString(list), Charsets.UTF_8)
-            if (!tmp.renameTo(storageFile)) {
-                storageFile.writeText(CameraPreset.listToJsonString(list), Charsets.UTF_8)
-                tmp.delete()
+        val serialized = CameraPreset.listToJsonString(list)
+        ioScope.launch {
+            synchronized(storageFile) {
+                runCatching {
+                    val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
+                    tmp.writeText(serialized, Charsets.UTF_8)
+                    if (!tmp.renameTo(storageFile)) {
+                        storageFile.writeText(serialized, Charsets.UTF_8)
+                        tmp.delete()
+                    }
+                }
             }
         }
     }

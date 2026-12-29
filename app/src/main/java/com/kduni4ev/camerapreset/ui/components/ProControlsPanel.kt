@@ -25,11 +25,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,7 +63,7 @@ import kotlin.math.roundToLong
 fun ProControlsPanel(
     settings: CameraSettings,
     capabilities: CameraCapabilities,
-    telemetry: LiveCameraTelemetry,
+    telemetryFlow: StateFlow<LiveCameraTelemetry>,
     selectedTab: ProControlTab?,
     isTranslucent: Boolean = false,
     onSelectTab: (ProControlTab) -> Unit,
@@ -77,6 +79,7 @@ fun ProControlsPanel(
     onHapticTick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val telemetry by telemetryFlow.collectAsState()
     Column(modifier = modifier.fillMaxWidth()) {
         // Airy Samsung horizontal tick-mark dial ruler
         AnimatedVisibility(
